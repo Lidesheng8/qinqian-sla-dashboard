@@ -381,7 +381,7 @@ td.nm small{color:var(--muted);font-size:10.5px}
     <div class="mark">签</div>
     <div>
       <h1>亲签门店 SLA 工作台</h1>
-      <p class="sub">纯本地运行 · 数据只存这台电脑的浏览器里</p>
+      <p class="sub">数据存本机浏览器 · 新签表可一键发布到全站，谁打开都是同一张表</p>
     </div>
   </div>
   <div class="chips" id="chips"></div>
@@ -390,6 +390,7 @@ td.nm small{color:var(--muted);font-size:10.5px}
     <button class="btn" id="btnAudit">↑ 上传稽核表</button>
     <button class="btn" id="btnSettings">⚙ 字段与规则</button>
     <button class="btn dark" id="btnExport">⤓ 导出</button>
+    <button class="btn" id="btnShared">🌐 全站同步</button>
     <button class="btn ghost" id="btnReset">重置</button>
   </div>
   <input type="file" id="fileSign" accept=".xlsx,.xls,.csv" hidden>
@@ -1249,14 +1250,17 @@ async function handleSignFile(file, opts){
   S.typeMap = map;
   S.dataOrigin = opts.origin || 'upload';
   S.defaultTag = opts.defaultTag || '';
+  S.pendingFile = isQuiet ? null : file;
   SEL.clear();
   rebuildStores(); rebuildItems(); rebuildAudit();
   save(); renderAll();
-  if(isQuiet){ toast('已加载网站默认表：' + S.stores.length + ' 家门店（可上传新表替换）'); } else { showSignSummary(); }
+  if(isQuiet){
+    toast('已加载全站表：' + S.stores.length + ' 家门店');
+  } else { showSignSummary(false); }
 }
 
 /* ---------- 解析摘要 ---------- */
-function showSignSummary(){
+function showSignSummary(isQuietUpload){
   const dates = Array.from(new Set(S.stores.filter(s => s.effISO).map(s => s.effISO))).sort();
   const invalid = S.anomalies.sign.filter(a => a.field === '合同生效日').length;
   const badId = S.anomalies.sign.filter(a => a.field === '商家ID').length;
@@ -1283,6 +1287,7 @@ function showSignSummary(){
     '</div>';
   if(badId) html += '<div class="alert warn">另有 ' + badId + ' 行缺少商家ID，已跳过，明细见下表。</div>';
   html += '<p class="note" style="margin:4px 0 8px">异常行明细（不会静默丢弃）：</p>' + anomalyTable(S.anomalies.sign);
+  if(!isQuietUpload) html = publishBlockHtml() + html;
   showModal('新签表解析摘要', html);
 }
 
@@ -1466,7 +1471,7 @@ function exportCsv(){
 function renderChips(){
   const out = [];
   out.push('<span class="chip ' + (S.sign.file ? 'on' : '') + '"><span class="dot"></span>' +
-    (S.sign.file ? '新签表 <b class="nm">' + esc(S.sign.file) + '</b>' + (S.dataOrigin === 'default' ? '<span class="tag" style="font-size:10.5px;opacity:.7">默认</span>' : '') : '新签表未加载') + '</span>');
+    (S.sign.file ? '新签表 <b class="nm">' + esc(S.sign.file) + '</b>' + (S.dataOrigin === 'default' ? '<span class="tag" style="font-size:10.5px;opacity:.7">全站</span>' : (S.dataOrigin === 'upload' ? '<span class="tag" style="font-size:10.5px;opacity:.7">本机</span>' : '')) : '新签表未加载') + '</span>');
   if(S.stores.length){
     out.push('<span class="chip"><span class="dot" style="background:#34c759"></span><b>' + S.stores.length + '</b> 家门店 · <b>' + S.rows.length + '</b> 行</span>');
     const rolesOk = ROLE_DEFS.filter(d => d.req && S.colMap[d.key] != null).length;
@@ -1925,6 +1930,7 @@ function bindEvents(){
   $('#btnExpCsv').onclick = exportCsv;
   $('#btnExport').onclick = exportXlsx;
   $('#btnSettings').onclick = () => { renderSettings(); openDrawer('settingsDrawer'); };
+  $('#btnShared').onclick = openSharedPanel;
   $('#btnReset').onclick = resetAll;
   $('#mask').onclick = closeDrawers;
   $('#modal').onclick = e => { if(e.target.id === 'modal' || e.target.closest('[data-close]')) closeModal(); };
@@ -2017,7 +2023,7 @@ function bindEvents(){
 }
 
 function resetAll(){
-  if(!confirm('确定重置全部数据？本机浏览器里上传的新签表、稽核表、发送日期和稽核标记都会清除，并重置为网站默认表。')) return;
+  if(!confirm('确定重置本机数据？本机浏览器里的发送日期、稽核标记会清除，并重新加载网站全站表。')) return;
   try{ localStorage.removeItem(LS_KEY); }catch(e){}
   location.reload();
 }
@@ -2033,21 +2039,175 @@ function init(){
 }
 const DEFAULT_SIGN_FILE = 'default-sign.xlsx';
 const DEFAULT_SIGN_DISPLAY_NAME = '续约池12.24(2).xlsx';
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+/* ================= 全站共享表：GitHub 仓库即存储 ================= */
+const GH_API = 'https://api.github.com';
+const GH_REPO = 'Lidesheng8/qinqian-sla-dashboard';
+const GH_FILE = 'default-sign.xlsx';
+const GH_BRANCH = 'main';
+const PAT_LS = 'qianqian_gh_token';
+const PAT_NEW_URL = 'https://github.com/settings/personal-access-tokens/new';
+
+function headTagOf(resp){
+  return 'idx-' + (resp.headers.get('etag') || resp.headers.get('last-modified') || resp.headers.get('content-length') || '');
+}
+
 async function maybeLoadDefault(restored){
   if(location.protocol === 'file:') return;
-  if(restored && S.dataOrigin !== 'default') return;
+  if(restored && S.dataOrigin !== 'default' && S.dataOrigin !== 'shared') return;
   try{
-    const resp = await fetch(DEFAULT_SIGN_FILE, { cache:'no-cache' });
+    const head = await fetch(DEFAULT_SIGN_FILE, { method:'HEAD', cache:'no-store' });
+    if(!head.ok){ console.warn('默认表 HEAD 失败：HTTP ' + head.status); return; }
+    const tag = headTagOf(head);
+    if(restored && (S.dataOrigin === 'default' || S.dataOrigin === 'shared') && S.defaultTag === tag) return;
+    const resp = await fetch(DEFAULT_SIGN_FILE + '?v=' + encodeURIComponent(tag), { cache:'no-store' });
     if(!resp.ok){ console.warn('默认表拉取失败：HTTP ' + resp.status); return; }
-    const tag = resp.headers.get('etag') || resp.headers.get('last-modified') || resp.headers.get('content-length') || 'v1';
-    if(restored && S.dataOrigin === 'default' && S.defaultTag === tag) return;
     const buf = await resp.arrayBuffer();
-    const f = new File([buf], DEFAULT_SIGN_DISPLAY_NAME, { type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const f = new File([buf], DEFAULT_SIGN_DISPLAY_NAME, { type:XLSX_MIME });
     await handleSignFile(f, { origin:'default', defaultTag:tag, silent:true });
   }catch(e){
     console.warn('默认表自动加载异常', e);
   }
 }
+
+function getPat(){
+  let t = '';
+  try{ t = localStorage.getItem(PAT_LS) || ''; }catch(e){}
+  return t;
+}
+
+function askPat(){
+  showModal('需要授权一次', '<p class="note" style="line-height:1.8;margin:0 0 10px">要把新表推到网站仓库，需要你 GitHub 账号的一个写入令牌（你自己的电脑我已配置好，这步一般只在别的电脑发布时才出现）。令牌只存在这台电脑的浏览器里，不会出现在网站代码中；生成一次长期可用。</p>' +
+    '<div style="font-size:12.8px;line-height:1.95">' +
+    '① 点下面按钮打开 GitHub 令牌页<br>' +
+    '② Repository access 选 <b>Only select repositories</b> → <b>qinqian-sla-dashboard</b><br>' +
+    '③ Permissions → Repository permissions → <b>Contents</b> 设为 <b>Read and write</b><br>' +
+    '④ Expiration 可选 <b>No expiration</b><br>' +
+    '⑤ 点 <b>Generate token</b>，复制 <b>github_pat_</b> 开头的令牌，粘到下面' +
+    '</div>' +
+    '<p style="margin:12px 0 6px"><a class="btn" href="' + PAT_NEW_URL + '" target="_blank" rel="noopener">打开令牌生成页 ↗</a></p>' +
+    '<input id="patInput" autocomplete="off" spellcheck="false" placeholder="粘贴令牌（github_pat_ 或 gho_ 开头）" style="width:100%;box-sizing:border-box;margin-top:8px;padding:10px 12px;border:1px solid rgba(60,60,67,.22);border-radius:10px;font-size:12.5px" />' +
+    '<div style="margin-top:12px"><button class="btn primary" onclick="savePatAndPublish()">保存令牌并发布</button></div>');
+}
+
+function savePatAndPublish(){
+  const el = document.getElementById('patInput');
+  const v = (el && el.value ? el.value : '').trim();
+  if(!v){ toast('请先粘贴令牌'); return; }
+  if(v.length < 20){ toast('令牌看起来不完整'); return; }
+  try{ localStorage.setItem(PAT_LS, v); }catch(e){}
+  closeModal();
+  publishShared();
+}
+
+function clearPat(){
+  try{ localStorage.removeItem(PAT_LS); }catch(e){}
+  closeModal();
+  toast('已清除发布令牌，之后只能看、不能发布');
+}
+
+function bufToBase64(buf){
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  const CH = 0x8000;
+  for(let i = 0; i < bytes.length; i += CH){
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+  }
+  return btoa(bin);
+}
+
+function publishBlockHtml(){
+  return '<div style="margin:0 0 14px;padding:14px;border-radius:12px;border:1px solid rgba(10,132,255,.28);background:rgba(10,132,255,.06)">' +
+    '<div style="font-weight:600;margin-bottom:6px">要发布到全站吗？</div>' +
+    '<div style="font-size:12.5px;line-height:1.75;color:rgba(60,60,67,.72)">发布＝把这张表提交到网站仓库，约 1 分钟后所有打开网站的人刷新就都看到这张表；他们本机录入的发送日期和稽核标记不会被清掉。不发布，就只留在这台电脑的浏览器里。</div>' +
+    '<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">' +
+    '<button class="btn primary" id="btnPublish" onclick="publishShared()">🌐 发布到全站（所有人可见）</button>' +
+    '<button class="btn ghost" data-close="1">只在本机用</button>' +
+    '</div></div>';
+}
+
+async function publishShared(){
+  const f = S.pendingFile;
+  if(!f){ toast('请先点「↑ 上传新签表」选一张表，再发布'); return; }
+  let token = getPat();
+  if(!token){ askPat(); return; }
+  const btn = document.getElementById('btnPublish');
+  const oldTxt = btn ? btn.textContent : '';
+  if(btn){ btn.disabled = true; btn.textContent = '正在提交到仓库，可能要好几十秒…'; }
+  try{
+    const buf = await f.arrayBuffer();
+    const b64 = bufToBase64(buf);
+    const auth = { 'authorization': 'Bearer ' + token, 'accept': 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' };
+    const getR = await fetch(GH_API + '/repos/' + GH_REPO + '/contents/' + GH_FILE + '?ref=' + GH_BRANCH, { headers: auth, cache:'no-store' });
+    let sha = '';
+    if(getR.status === 200){
+      const j = await getR.json();
+      sha = j.sha || '';
+    }else if(getR.status === 401 || getR.status === 403){
+      throw new Error('令牌无效或权限不足（Contents 需 Read and write）');
+    }else if(getR.status !== 404){
+      throw new Error('读取仓库失败 HTTP ' + getR.status);
+    }
+    const body = { message: '更新全站默认表：' + f.name, content: b64, branch: GH_BRANCH };
+    if(sha) body.sha = sha;
+    const putR = await fetch(GH_API + '/repos/' + GH_REPO + '/contents/' + GH_FILE, {
+      method:'PUT',
+      headers: Object.assign({ 'content-type':'application/json' }, auth),
+      body: JSON.stringify(body)
+    });
+    let pj = null;
+    try{ pj = await putR.json(); }catch(e){}
+    if(!putR.ok) throw new Error((pj && pj.message) ? pj.message : ('HTTP ' + putR.status));
+    S.dataOrigin = 'upload';
+    S.defaultTag = '';
+    save();
+    closeModal();
+    toast('已提交到网站仓库，约 1 分钟后所有人打开都是这张表');
+  }catch(e){
+    if(btn){ btn.disabled = false; btn.textContent = oldTxt; }
+    const msg = String(e && e.message ? e.message : '网络错误');
+    if(msg.indexOf('令牌无效') >= 0 || msg.indexOf('Bad credentials') >= 0){
+      try{ localStorage.removeItem(PAT_LS); }catch(e2){}
+    }
+    toast('发布失败：' + msg);
+  }
+}
+
+async function useSharedNow(){
+  if(!confirm('用网站上的全站表覆盖当前这张表？本机录入的发送日期会保留。')) return;
+  S.dataOrigin = 'default';
+  S.defaultTag = '';
+  save();
+  closeModal();
+  await maybeLoadDefault(true);
+  toast('已拉取全站最新表');
+}
+
+async function openSharedPanel(){
+  const pat = getPat();
+  const srcMap = { 'default':'网站全站表', upload:'本机上传的表', shared:'网站全站表' };
+  const cur = S.sign.file ? ('<b>' + esc(S.sign.file) + '</b> · ' + S.stores.length + ' 家门店 · ' + S.rows.length + ' 行') : '未加载';
+  let onlineState = '打开页面时可自动检查更新';
+  try{
+    const head = await fetch(DEFAULT_SIGN_FILE, { method:'HEAD', cache:'no-store' });
+    if(head.ok) onlineState = '正常（' + (head.headers.get('last-modified') || '已就绪') + '）';
+    else onlineState = '读取失败 HTTP ' + head.status;
+  }catch(e){ onlineState = '暂时连不上网站'; }
+  showModal('全站同步', '<div class="kv">' +
+    '<div class="k">当前显示</div><div class="v">' + (srcMap[S.dataOrigin] || '未加载') + '</div>' +
+    '<div class="k">当前表</div><div class="v">' + cur + '</div>' +
+    '<div class="k">网站全站表</div><div class="v">' + esc(onlineState) + '</div>' +
+    '<div class="k">发布授权</div><div class="v">' + (pat ? '已保存令牌，可以发布' : '未保存令牌，只能看') + '</div>' +
+    '</div>' +
+    '<div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap">' +
+    '<button class="btn primary" onclick="publishShared()">🌐 把当前表发布到全站</button>' +
+    '<button class="btn" onclick="useSharedNow()">↻ 拉取全站最新表</button>' +
+    (pat ? '<button class="btn ghost" onclick="clearPat()">清除发布令牌</button>' : '<button class="btn ghost" onclick="askPat()">设置发布令牌</button>') +
+    '</div>' +
+    '<p class="note" style="margin-top:12px">发布＝提交到网站仓库，约 1 分钟生效；只有你知道的令牌才能发布，别人打开只能看。访客本机录入的发送日期、稽核标记不受影响。</p>');
+}
+
 document.addEventListener('DOMContentLoaded', init);
 
 
