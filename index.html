@@ -149,6 +149,41 @@ a{color:var(--brand);text-decoration:none}
 .ovcard .tick{position:absolute;right:12px;top:12px;font-size:10px;color:var(--brand);display:none}
 .ovcard.on .tick{display:block}
 
+/* 单项目板块条（项目二/三/四） */
+.pfbar{display:flex;align-items:center;gap:10px;padding:10px 12px;flex-wrap:wrap}
+.pfbar-l{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.pfbar-l .t{font-size:12.5px;font-weight:600;color:var(--ink)}
+.pfcards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;flex:1;min-width:420px}
+.pfcard{
+  background:#fff;border-radius:12px;padding:9px 13px 10px;cursor:pointer;position:relative;
+  box-shadow:0 0 0 .5px rgba(60,60,67,.14),0 1px 3px rgba(0,0,0,.04);
+  transition:box-shadow .16s,border-color .16s,background .16s;
+  border:1.5px solid transparent;
+}
+.pfcard:hover{border-color:rgba(0,122,255,.4)}
+.pfcard.on{border-color:var(--brand);background:rgba(0,122,255,.045);box-shadow:0 0 0 3px rgba(0,122,255,.13)}
+.pfcard .r1{display:flex;align-items:baseline;gap:8px}
+.pfcard .pt{font-size:13.5px;font-weight:600;color:var(--ink)}
+.pfcard .pr{font-size:11px;color:var(--muted)}
+.pfcard .go{margin-left:auto;font-size:11px;color:var(--brand);font-weight:500}
+.pfcard .r2{display:flex;align-items:baseline;gap:12px;margin-top:6px;font-variant-numeric:tabular-nums}
+.pfcard .big{font-size:21px;font-weight:600;line-height:1;color:var(--ink)}
+.pfcard .u{font-size:11px;color:var(--muted)}
+.pfcard .st{font-size:11px;color:var(--muted)}
+.pf-allbtn{
+  height:30px;padding:0 12px;border-radius:9px;border:1px solid var(--line);background:#fff;
+  font-size:12px;color:var(--ink2);cursor:pointer;white-space:nowrap;
+}
+.pf-allbtn.on{background:var(--brand);color:#fff;border-color:var(--brand)}
+.pf-banner{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;margin-bottom:0;
+  background:rgba(0,122,255,.06);border-bottom:1px solid rgba(0,122,255,.14);font-size:12px;color:var(--ink2);
+}
+.pf-banner b{color:var(--brand)}
+.pf-send.inp{width:132px;height:28px;font-size:12px}
+.pf-stsel.sel{height:28px;font-size:12px;min-width:96px}
+.badge.unaud{opacity:.95}
+
 /* 筛选条 */
 .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px}
 .field{display:flex;align-items:center;gap:6px}
@@ -446,6 +481,30 @@ td.nm small{color:var(--muted);font-size:10.5px}
       </div>
     </section>
 
+    <!-- ===== 单项目板块：项目二 / 项目三 / 项目四 ===== -->
+    <section class="sec card" id="projFocusSec">
+      <div class="pfbar">
+        <div class="pfbar-l">
+          <span class="t">按项目看</span>
+          <button type="button" class="pf-allbtn on" data-focus-proj="">全部项目</button>
+        </div>
+        <div class="pfcards">
+          <div class="pfcard" data-focus-proj="p2" data-pk="p2" role="button" tabindex="0">
+            <div class="r1"><span class="pt">项目二 · 运营方案</span><span class="pr">② +4天</span><span class="go">只看此项目 →</span></div>
+            <div class="r2"><span><span class="big" id="pfNum-p2">0</span> <span class="u">家应做</span></span><span class="st" id="pfMeta-p2"></span></div>
+          </div>
+          <div class="pfcard" data-focus-proj="p3" data-pk="p3" role="button" tabindex="0">
+            <div class="r1"><span class="pt">项目三 · 方案落地</span><span class="pr">③ +6天</span><span class="go">只看此项目 →</span></div>
+            <div class="r2"><span><span class="big" id="pfNum-p3">0</span> <span class="u">家应做</span></span><span class="st" id="pfMeta-p3"></span></div>
+          </div>
+          <div class="pfcard" data-focus-proj="p4" data-pk="p4" role="button" tabindex="0">
+            <div class="r1"><span class="pt">项目四 · 运营周报</span><span class="pr">④ +7天</span><span class="go">只看此项目 →</span></div>
+            <div class="r2"><span><span class="big" id="pfNum-p4">0</span> <span class="u">家应做</span></span><span class="st" id="pfMeta-p4"></span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ===== 批量操作条 ===== -->
     <div class="batchbar" id="batchbar" hidden>
       <b>已选 <span id="selCount">0</span> 家门店</b>
@@ -460,6 +519,7 @@ td.nm small{color:var(--muted);font-size:10.5px}
 
     <!-- ===== 明细表 ===== -->
     <section class="sec card">
+      <div class="pf-banner" id="pfBanner" hidden></div>
       <div class="tablewrap">
         <table id="slaTable">
           <thead id="slaHead"></thead>
@@ -863,7 +923,7 @@ const S = {
   stores: [], items: [], auditRecs: [], auditIndex: {},
   view: 'week', tab: 'subsidy'
 };
-const F = { op:'', city:'', proj:'', from:'', to:'', kw:'', auditView:'all' };
+const F = { op:'', city:'', proj:'', from:'', to:'', kw:'', auditView:'all', focusProj:'' };
 const SEL = new Set();
 
 /* ---------- 持久化 ---------- */
@@ -1427,17 +1487,19 @@ function exportAOA(){
   const { from, to } = effectiveRange();
   const cur = filteredRows(from, to);
   const full = storeItemsMap();
+  const fp = isFocusMode() ? PROJ.find(x => x.key === F.focusProj) : null;
+  const projList = fp ? [fp] : PROJ;
   const head = ['类型','商家ID','店名','城市','运营','合同生效日','合同状态'];
-  PROJ.forEach(p => { head.push(p.no + p.short + '目标日', p.no + p.short + '稽核', p.no + p.short + '发送日'); });
+  projList.forEach(p => { head.push(p.no + p.short + '目标日', p.no + p.short + '是否稽核', p.no + p.short + '发送时间'); });
   const rows = [head];
   cur.rows.forEach(r => {
-    const per = full[r.skey] || {};
+    const per = fp ? r.items : (full[r.skey] || {});
     const line = [CAT[r.cat] || r.cat, r.sid, r.name, r.city, r.op, r.effISO || '', r.contract || ''];
-    PROJ.forEach(p => {
+    projList.forEach(p => {
       const it = per[p.key];
       const st = it ? itemStatus(it) : 'pending';
       const sd = it ? itemSend(it) : { iso:'' };
-      line.push(it ? it.due : '', st === 'ok' ? '合格' : st === 'bad' ? '不合格' : '待稽核', sd.iso || '');
+      line.push(it ? it.due : '', !it ? '' : (st === 'ok' ? '已稽核-合格' : st === 'bad' ? '已稽核-不合格' : '待稽核'), sd.iso || '');
     });
     rows.push(line);
   });
@@ -1451,7 +1513,7 @@ function downloadBlob(blob, filename){
 }
 function baseName(){
   const m = exportAOA().meta;
-  return '亲签SLA_' + m.tab + '_' + m.view + '_' + m.from + '_' + m.to;
+  return '亲签SLA_' + m.tab + '_' + m.view + '_' + m.from + '_' + m.to + (F.focusProj ? '_' + F.focusProj.toUpperCase() : '');
 }
 function exportXlsx(){
   const { rows } = exportAOA();
@@ -1581,7 +1643,129 @@ function filteredRows(from, to){
 
 /* ---------- 渲染：明细表 ---------- */
 const TODAY = () => todayISO();
+/* ---------- 单项目板块（项目二 / 三 / 四） ---------- */
+function isFocusMode(){ return F.focusProj === 'p2' || F.focusProj === 'p3' || F.focusProj === 'p4'; }
+function matchNonProjFilters(it){
+  if(F.op && it.op !== F.op) return false;
+  if(F.city && it.city !== F.city) return false;
+  if(F.kw){
+    const k = F.kw.trim().toLowerCase();
+    if(!(it.name + ' ' + it.sid + ' ' + it.op + ' ' + it.city).toLowerCase().includes(k)) return false;
+  }
+  return true;
+}
+function syncPjChecks(){
+  $$('#pjCheck input').forEach(i => { i.checked = isFocusMode() ? (i.value === F.focusProj) : true; });
+}
+function setFocusProj(pk, toggle){
+  pk = pk || '';
+  if(toggle && pk && F.focusProj === pk) pk = '';
+  F.focusProj = (pk === 'p2' || pk === 'p3' || pk === 'p4') ? pk : '';
+  F.proj = F.focusProj || '';
+  const fProj = $('#fProj'); if(fProj) fProj.value = F.proj;
+  SEL.clear();
+  syncPjChecks();
+  renderAll();
+}
+function renderProjFocusBar(){
+  const sec = $('#projFocusSec'); if(!sec) return;
+  const { from, to } = effectiveRange();
+  const base = itemsInRange(itemsOf(S.tab), from, to).filter(matchNonProjFilters);
+  ['p2','p3','p4'].forEach(pk => {
+    const list = base.filter(it => it.pkey === pk);
+    const n = countStores(list);
+    const done = list.filter(it => itemStatus(it) !== 'pending').length;
+    const numEl = $('#pfNum-' + pk), metaEl = $('#pfMeta-' + pk);
+    if(numEl) numEl.textContent = n;
+    if(metaEl) metaEl.textContent = '已稽核 ' + done + ' / ' + list.length + ' 项';
+    const card = sec.querySelector('.pfcard[data-pk="' + pk + '"]');
+    if(card){
+      card.classList.toggle('on', F.focusProj === pk);
+      const go = card.querySelector('.go');
+      if(go) go.textContent = F.focusProj === pk ? '当前查看中 · 再点退出' : '只看此项目 →';
+    }
+  });
+  const allBtn = sec.querySelector('.pf-allbtn');
+  if(allBtn) allBtn.classList.toggle('on', !isFocusMode());
+  const bn = $('#pfBanner');
+  if(bn){
+    if(isFocusMode()){
+      const p = PROJ.find(x => x.key === F.focusProj);
+      bn.hidden = false;
+      bn.innerHTML = '<span>当前只看：<b>' + p.no + ' ' + esc(p.name) + '</b>（' + p.short + '），其他项目已隐藏</span>' +
+        '<span style="color:var(--muted)">范围 ' + from + ' ~ ' + to + '</span>' +
+        '<span class="spacer" style="margin-left:auto"></span>' +
+        '<button type="button" class="pf-allbtn" data-focus-proj="">← 返回全部项目</button>';
+    }else{
+      bn.hidden = true;
+      bn.innerHTML = '';
+    }
+  }
+}
+function focusAuditBadge(st, manual){
+  if(st === 'ok')  return '<span class="badge ok' + (manual ? ' manual' : '') + '">✓ 已稽核 · 合格</span>';
+  if(st === 'bad') return '<span class="badge bad' + (manual ? ' manual' : '') + '">✕ 已稽核 · 不合格</span>';
+  return '<span class="badge pend">◷ 未稽核</span>';
+}
+function renderFocusTable(fpk){
+  const p = PROJ.find(x => x.key === fpk);
+  const { from, to } = effectiveRange();
+  const { rows, list } = filteredRows(from, to);
+  $('#slaHead').innerHTML = '<tr>' +
+    '<th class="c" style="width:30px"><input type="checkbox" id="ckAll" title="全选当前视图"></th>' +
+    '<th style="width:92px">商家ID</th>' +
+    '<th>店名 / 签约商品</th>' +
+    '<th style="width:66px">城市</th>' +
+    '<th style="width:116px">运营</th>' +
+    '<th style="width:120px">' + p.no + p.short + '应完成日<span class="thsub">+' + (p.cfgKey ? offsetOf(p) : p.fixed) + '天</span></th>' +
+    '<th style="width:148px">发送时间</th>' +
+    '<th style="width:236px">是否稽核</th>' +
+    '<th style="width:52px"></th></tr>';
+
+  if(!rows.length){
+    $('#slaBody').innerHTML = '';
+    $('#tableEmpty').hidden = false;
+    $('#tableEmpty').innerHTML = '当前范围（' + from + ' ~ ' + to + '）内没有「' + esc(p.name) + '」需要做的门店。<br><span style="font-size:11.5px">可切换上方「本月 / 本周 / 今日」或调整到期日、筛选条件。</span>';
+  }else{
+    $('#tableEmpty').hidden = true;
+    $('#slaBody').innerHTML = rows.map(r => {
+      const it = r.items[fpk];
+      if(!it) return '';
+      const st = itemStatus(it);
+      const sd = itemSend(it);
+      const manualSt = !!S.statuses[it.key];
+      const overdue = it.due < TODAY() && st === 'pending';
+      const checked = SEL.has(r.skey) ? ' checked' : '';
+      return '<tr class="' + (checked ? 'sel' : '') + '" data-key="' + esc(r.skey) + '">' +
+        '<td class="c"><input type="checkbox" class="rowck" data-key="' + esc(r.skey) + '"' + checked + '></td>' +
+        '<td class="id">' + esc(r.sid) + '</td>' +
+        '<td class="nm"><span class="nmmain linkish" data-open="' + esc(r.skey) + '" title="' + esc(r.name) + '">' + esc(r.name) + '</span><small>' + esc(r.tv === '（空）' ? '类型未填' : r.tv) + '</small></td>' +
+        '<td>' + esc(r.city) + '</td>' +
+        '<td class="opc" title="' + esc(r.op) + '">' + esc(r.op) + '</td>' +
+        '<td class="mono">' + esc(it.due) + (overdue ? ' <span style="color:#d70015;font-size:10.5px;font-weight:600">逾期</span>' : '') + '</td>' +
+        '<td><input type="date" class="inp pf-send" data-focus-send="' + esc(it.key) + '" value="' + (sd.iso || '') + '">' +
+          (sd.from === '稽核表' ? '<div style="font-size:10px;color:#8e8e93;margin-top:2px">来自稽核表（可手改）</div>' : '') + '</td>' +
+        '<td><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' + focusAuditBadge(st, manualSt) + '</div>' +
+          '<select class="sel pf-stsel" data-focus-status="' + esc(it.key) + '" style="margin-top:4px">' +
+            '<option value=""' + (!manualSt ? ' selected' : '') + '>跟稽核表</option>' +
+            '<option value="ok"' + (S.statuses[it.key] === 'ok' ? ' selected' : '') + '>手动标合格</option>' +
+            '<option value="bad"' + (S.statuses[it.key] === 'bad' ? ' selected' : '') + '>手动标不合格</option>' +
+            '<option value="pending"' + (S.statuses[it.key] === 'pending' ? ' selected' : '') + '>手动标待稽核</option>' +
+          '</select></td>' +
+        '<td class="c"><button class="toolbtn" data-open="' + esc(r.skey) + '">明细</button></td></tr>';
+    }).join('');
+  }
+  $('#selCount').textContent = SEL.size;
+  const audited = list.filter(it => itemStatus(it) !== 'pending').length;
+  $('#filterSummary').textContent = p.no + ' ' + p.name + '：筛选后 ' + rows.length + ' 家门店（' + from.slice(5) + '~' + to.slice(5) + '）· 已稽核 ' + audited + ' / ' + list.length + ' 项';
+  $('#batchbar').hidden = SEL.size === 0;
+  const ckAll = $('#ckAll');
+  if(ckAll) ckAll.checked = rows.length > 0 && rows.every(r => SEL.has(r.skey));
+}
+
 function renderTable(){
+  renderProjFocusBar();
+  if(isFocusMode()){ renderFocusTable(F.focusProj); return; }
   const { from, to } = effectiveRange();
   const { rows } = filteredRows(from, to);
   const full = storeItemsMap();
@@ -1919,15 +2103,25 @@ function bindEvents(){
     $('#fFrom').value = ''; $('#fTo').value = '';
     save(); renderAll();
   });
+  $('#projFocusSec').addEventListener('click', e => {
+    const b = e.target.closest('[data-focus-proj]'); if(!b) return;
+    setFocusProj(b.dataset.focusProj, true);
+  });
+  $('#projFocusSec').addEventListener('keydown', e => {
+    if(e.key !== 'Enter' && e.key !== ' ') return;
+    const b = e.target.closest('.pfcard[data-focus-proj]'); if(!b) return;
+    e.preventDefault(); setFocusProj(b.dataset.focusProj, true);
+  });
   $('#fOp').onchange = e => { F.op = e.target.value; renderTable(); };
   $('#fCity').onchange = e => { F.city = e.target.value; renderTable(); };
-  $('#fProj').onchange = e => { F.proj = e.target.value; renderTable(); };
+  $('#fProj').onchange = e => { const v = e.target.value; setFocusProj((v === 'p2' || v === 'p3' || v === 'p4') ? v : '', false); };
   $('#fFrom').onchange = e => { F.from = e.target.value; renderTable(); };
   $('#fTo').onchange = e => { F.to = e.target.value; renderTable(); };
   let kwT = null;
   $('#fKw').oninput = e => { F.kw = e.target.value; clearTimeout(kwT); kwT = setTimeout(renderTable, 220); };
   $('#btnClearFilter').onclick = () => {
     F.op = F.city = F.proj = F.from = F.to = F.kw = '';
+    F.focusProj = ''; syncPjChecks();
     $('#fKw').value = ''; $('#fFrom').value = ''; $('#fTo').value = '';
     renderAll();
   };
@@ -1948,6 +2142,18 @@ function bindEvents(){
     }
   });
   $('#slaBody').addEventListener('change', e => {
+    if(e.target.dataset.focusSend){
+      const key = e.target.dataset.focusSend;
+      if(e.target.value) S.sends[key] = e.target.value; else delete S.sends[key];
+      save(); renderTable(); renderStats(); renderAuditTable();
+      return;
+    }
+    if(e.target.dataset.focusStatus){
+      const key = e.target.dataset.focusStatus;
+      if(e.target.value) S.statuses[key] = e.target.value; else delete S.statuses[key];
+      save(); renderTable(); renderStats(); renderAuditTable();
+      return;
+    }
     if(e.target.classList.contains('rowck')){
       const k = e.target.dataset.key;
       if(e.target.checked) SEL.add(k); else SEL.delete(k);
