@@ -2045,6 +2045,7 @@ const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.s
 const GH_API = 'https://api.github.com';
 const GH_REPO = 'Lidesheng8/qinqian-sla-dashboard';
 const GH_FILE = 'default-sign.xlsx';
+const GH_META = 'meta.json';
 const GH_BRANCH = 'main';
 const PAT_LS = 'qianqian_gh_token';
 const PAT_NEW_URL = 'https://github.com/settings/personal-access-tokens/new';
@@ -2059,12 +2060,20 @@ async function maybeLoadDefault(restored){
   try{
     const head = await fetch(DEFAULT_SIGN_FILE, { method:'HEAD', cache:'no-store' });
     if(!head.ok){ console.warn('默认表 HEAD 失败：HTTP ' + head.status); return; }
-    const tag = headTagOf(head);
+    let tag = headTagOf(head);
+    let dispName = DEFAULT_SIGN_DISPLAY_NAME;
+    try{
+      const mr = await fetch('meta.json?v=' + encodeURIComponent(tag), { cache:'no-store' });
+      if(mr.ok){
+        const mj = await mr.json();
+        if(mj && mj.filename){ dispName = String(mj.filename); tag += '|' + (mj.uploadedAt || mj.sha || ''); }
+      }
+    }catch(e){}
     if(restored && (S.dataOrigin === 'default' || S.dataOrigin === 'shared') && S.defaultTag === tag) return;
     const resp = await fetch(DEFAULT_SIGN_FILE + '?v=' + encodeURIComponent(tag), { cache:'no-store' });
     if(!resp.ok){ console.warn('默认表拉取失败：HTTP ' + resp.status); return; }
     const buf = await resp.arrayBuffer();
-    const f = new File([buf], DEFAULT_SIGN_DISPLAY_NAME, { type:XLSX_MIME });
+    const f = new File([buf], dispName, { type:XLSX_MIME });
     await handleSignFile(f, { origin:'default', defaultTag:tag, silent:true });
   }catch(e){
     console.warn('默认表自动加载异常', e);
@@ -2159,6 +2168,16 @@ async function publishShared(){
     let pj = null;
     try{ pj = await putR.json(); }catch(e){}
     if(!putR.ok) throw new Error((pj && pj.message) ? pj.message : ('HTTP ' + putR.status));
+    try{
+      const metaBody = JSON.stringify({ filename: f.name, size: buf.byteLength, uploadedAt: new Date().toISOString() });
+      const metaB64 = btoa(unescape(encodeURIComponent(metaBody)));
+      const gm = await fetch(GH_API + '/repos/' + GH_REPO + '/contents/' + GH_META + '?ref=' + GH_BRANCH, { headers: auth, cache:'no-store' });
+      let msha = '';
+      if(gm.ok){ const mj = await gm.json(); msha = mj.sha || ''; }
+      const mput = { message: '更新全站表文件名：' + f.name, content: metaB64, branch: GH_BRANCH };
+      if(msha) mput.sha = msha;
+      await fetch(GH_API + '/repos/' + GH_REPO + '/contents/' + GH_META, { method:'PUT', headers: Object.assign({ 'content-type':'application/json' }, auth), body: JSON.stringify(mput) });
+    }catch(me){ console.warn('meta 写入失败（不影响表格）', me); }
     S.dataOrigin = 'upload';
     S.defaultTag = '';
     save();
