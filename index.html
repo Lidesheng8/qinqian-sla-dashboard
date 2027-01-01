@@ -598,7 +598,7 @@ const ROLE_DEFS = [
   { key:'sid',      label:'商家ID',   req:true,  cands:['商家id','商家ID','门店id','门店ID','商铺id','shopid','商家编号','门店编号'] },
   { key:'name',     label:'店名',     req:true,  cands:['商家名称','店名','门店名称','店铺名称','商户名称'] },
   { key:'city',     label:'城市',     req:true,  cands:['物理城市','外卖城市','城市','所属城市','城市名称'] },
-  { key:'op',       label:'运营',     req:true,  cands:['运营','运营经理','om姓名','运营人员','运营负责人','负责人','业务员'] },
+  { key:'op',       label:'运营',     req:true,  cands:['运营','运营人员','运营负责人','运营专员','om姓名','运营经理','负责人','业务员'] },
   { key:'eff',      label:'合同生效日', req:true, cands:['合同生效日','合同生效日期','生效日','生效日期','合同开始日期'] },
   { key:'contract', label:'合同状态', req:false, cands:['合同状态','签约状态','合同签约状态'] }
 ];
@@ -936,6 +936,11 @@ function catOf(tv){
 }
 function cellAt(row, idx){ return (idx === null || idx === undefined || idx < 0) ? null : row[idx]; }
 function txt(v){ return v == null ? '' : String(v).replace(/\s+/g,' ').trim(); }
+function cleanOpName(v){
+  const s = txt(v);
+  if(!s || /^(#N\/A|N\/A|NA|-{1,2}|—|无|未填写)$/i.test(s)) return '未分配';
+  return s.replace(/（.*?）|\(.*?\)/g, '').replace(/\s+/g, ' ').trim() || '未分配';
+}
 
 /* ---------- 归整门店 ---------- */
 function rebuildStores(){
@@ -962,7 +967,7 @@ function rebuildStores(){
     const st = {
       sid, name: name || '（未命名门店）',
       city: txt(cellAt(row, cm.city)) || '—',
-      op: txt(cellAt(row, cm.op)) || '—',
+      op: cleanOpName(cellAt(row, cm.op)),
       contract: txt(cellAt(row, cm.contract)),
       tv: tv || '（空）',
       effISO: effISO,
@@ -1786,7 +1791,7 @@ function renderSettings(){
   $('#settingsBody').innerHTML =
     '<div class="dsec"><h4>新签表列映射 <span class="tag">改完立即重算</span></h4>' +
       roleRows +
-      '<p class="tip" style="margin-top:8px">上表是新签表里各字段对应的列。带 * 的是必需列，选「不使用」会导致该字段为空。</p></div>' +
+      '<p class="tip" style="margin-top:8px">上表是新签表里各字段对应的列。带 * 的是必需列，选「不使用」会导致该字段为空。<br>「运营」优先读取表里的「运营」列；空白或 #N/A 统一显示为「未分配」（只有整张表没有「运营」列时才回退 OM姓名）。</p></div>' +
     '<div class="dsec"><h4>类型列 <span class="tag">决定两个页面的拆分</span></h4>' +
       '<div class="maprow"><span class="lb">类型列</span><select class="sel" data-typecol="1">' +
       '<option value="-1">（未指定）</option>' + headerOptions(S.typeCol, false).replace('（不使用）','') + '</select></div>' +
@@ -2039,7 +2044,7 @@ function init(){
   maybeLoadDefault(restored);
 }
 const DEFAULT_SIGN_FILE = 'default-sign.xlsx';
-const DEFAULT_SIGN_DISPLAY_NAME = '续约池12.24(2).xlsx';
+const DEFAULT_SIGN_DISPLAY_NAME = '续约池12.31(1).xlsx';
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 /* ================= 全站共享表：GitHub 仓库即存储 ================= */
