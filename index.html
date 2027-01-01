@@ -1898,7 +1898,7 @@ function applyBatch(kind){
 
 /* ---------- 事件 ---------- */
 function bindEvents(){
-  const pick = id => { const el = $('#' + id); if(el) el.click(); };
+  const pick = id => { const el = $('#' + id); if(el) requireOpPwd(() => el.click(), '上传表格'); };
   ['btnSign','btnSign2'].forEach(id => { const b = $('#' + id); if(b) b.onclick = () => pick('fileSign'); });
   ['btnAudit','btnAudit2','btnAudit3'].forEach(id => { const b = $('#' + id); if(b) b.onclick = () => pick('fileAudit'); });
   $('#fileSign').onchange = e => { const f = e.target.files[0]; if(f) handleSignFile(f); e.target.value = ''; };
@@ -2022,11 +2022,12 @@ function bindEvents(){
   });
 }
 
-function resetAll(){
+function resetAllInner(){
   if(!confirm('确定重置本机数据？本机浏览器里的发送日期、稽核标记会清除，并重新加载网站全站表。')) return;
   try{ localStorage.removeItem(LS_KEY); }catch(e){}
   location.reload();
 }
+function resetAll(){ requireOpPwd(() => resetAllInner(), '重置并重新加载全站表'); }
 
 /* ---------- 启动 ---------- */
 function init(){
@@ -2136,7 +2137,8 @@ function publishBlockHtml(){
     '</div></div>';
 }
 
-async function publishShared(){
+async function publishShared(){ requireOpPwd(() => publishSharedInner(), '发布到全站'); }
+async function publishSharedInner(){
   const f = S.pendingFile;
   if(!f){ toast('请先点「↑ 上传新签表」选一张表，再发布'); return; }
   let token = getPat();
@@ -2193,7 +2195,8 @@ async function publishShared(){
   }
 }
 
-async function useSharedNow(){
+async function useSharedNow(){ requireOpPwd(() => useSharedNowInner(), '拉取全站最新表（换表）'); }
+async function useSharedNowInner(){
   if(!confirm('用网站上的全站表覆盖当前这张表？本机录入的发送日期会保留。')) return;
   S.dataOrigin = 'default';
   S.defaultTag = '';
@@ -2218,13 +2221,68 @@ async function openSharedPanel(){
     '<div class="k">当前表</div><div class="v">' + cur + '</div>' +
     '<div class="k">网站全站表</div><div class="v">' + esc(onlineState) + '</div>' +
     '<div class="k">发布授权</div><div class="v">' + (pat ? '已保存令牌，可以发布' : '未保存令牌，只能看') + '</div>' +
+    '<div class="k">操作密码</div><div class="v">' + (isOpUnlocked() ? '本标签页已解锁（可上传 / 换表 / 发布）' : '未解锁（上传、换表、发布均需密码）') + '</div>' +
     '</div>' +
     '<div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap">' +
     '<button class="btn primary" onclick="publishShared()">🌐 把当前表发布到全站</button>' +
     '<button class="btn" onclick="useSharedNow()">↻ 拉取全站最新表</button>' +
     (pat ? '<button class="btn ghost" onclick="clearPat()">清除发布令牌</button>' : '<button class="btn ghost" onclick="askPat()">设置发布令牌</button>') +
+    (isOpUnlocked() ? '<button class="btn ghost" onclick="lockOpPwd()">🔒 锁定操作密码</button>' : '') +
     '</div>' +
     '<p class="note" style="margin-top:12px">发布＝提交到网站仓库，约 1 分钟生效；只有你知道的令牌才能发布，别人打开只能看。访客本机录入的发送日期、稽核标记不受影响。</p>');
+}
+
+
+/* ================= 上传 / 换表操作密码 ================= */
+const OP_PWD_HASH = '8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92';
+const OP_PWD_SESSION_KEY = 'qianqian_op_unlock_v1';
+
+function isOpUnlocked(){
+  try{ return sessionStorage.getItem(OP_PWD_SESSION_KEY) === '1'; }catch(e){ return false; }
+}
+function lockOpPwd(){
+  try{ sessionStorage.removeItem(OP_PWD_SESSION_KEY); }catch(e){}
+  closeModal();
+  toast('已锁定：下次上传或换表需重新输入密码');
+}
+async function opPwdDigest(str){
+  try{
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+    return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+  }catch(e){
+    return '';
+  }
+}
+function requireOpPwd(onOk, actionLabel){
+  if(isOpUnlocked()){ if(onOk) onOk(); return; }
+  showModal('输入操作密码',
+    '<p class="note" style="line-height:1.75;margin:0 0 10px">「' + esc(actionLabel || '上传 / 换表') + '」需要先输入操作密码。验证通过后，<b>本标签页本次打开期间</b>再上传或换表不用重复输入；关掉标签页后自动重新锁定。</p>' +
+    '<input type="password" id="opPwdInput" autocomplete="off" placeholder="请输入密码" style="width:100%;box-sizing:border-box;padding:11px 12px;border:1px solid rgba(60,60,67,.25);border-radius:10px;font-size:15px" />' +
+    '<div id="opPwdErr" style="display:none;color:#d70015;font-size:12.5px;margin-top:8px">密码错误，请重新输入</div>' +
+    '<div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end">' +
+    '<button class="btn ghost" data-close="1">取消</button>' +
+    '<button class="btn primary" id="btnOpPwdOk">确定</button>' +
+    '</div>');
+  const inp = document.getElementById('opPwdInput');
+  const btn = document.getElementById('btnOpPwdOk');
+  const submit = async () => {
+    const val = inp ? inp.value : '';
+    const h = await opPwdDigest(val);
+    if(h && h === OP_PWD_HASH){
+      try{ sessionStorage.setItem(OP_PWD_SESSION_KEY, '1'); }catch(e){}
+      closeModal();
+      if(onOk) onOk();
+    }else{
+      const err = document.getElementById('opPwdErr');
+      if(err) err.style.display = 'block';
+      if(inp){ inp.value = ''; inp.focus(); }
+    }
+  };
+  if(btn) btn.onclick = submit;
+  if(inp){
+    inp.onkeydown = e => { if(e.key === 'Enter'){ e.preventDefault(); submit(); } };
+    setTimeout(() => inp.focus(), 50);
+  }
 }
 
 document.addEventListener('DOMContentLoaded', init);
