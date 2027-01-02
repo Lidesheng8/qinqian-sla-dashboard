@@ -578,6 +578,7 @@ table.oetable{border-collapse:separate;border-spacing:0;font-size:12px;table-lay
         <span class="tag">板块二</span>
         <span class="spacer"></span>
         <button class="btn sm" id="btnAudit3">↑ 上传 / 重传稽核表</button>
+          <button class="btn sm" id="btnOnlineAuditEdit" title="打开仓库里的全站稽核表在线编辑，保存后所有人自动加载（编辑需密码）">📝 在线编辑全站稽核表</button>
       </div>
 
       <div class="scopebar" id="scopeBar"></div>
@@ -981,6 +982,7 @@ function persistPayload(keepRows){
     audit: S.audit, auditHeaders: S.auditHeaders, auditRows: keepRows ? S.auditRows : [],
     anomalies: S.anomalies, stores: S.stores, view: S.view, tab: S.tab,
     dataOrigin: S.dataOrigin || '', defaultTag: S.defaultTag || '',
+    auditOrigin: S.auditOrigin || 'upload', auditTag: S.auditTag || '',
     rowsDropped: !keepRows
   };
 }
@@ -1013,6 +1015,8 @@ function load(){
   S.sends = p.sends || {};
   S.statuses = p.statuses || {};
   S.audit = Object.assign(S.audit, p.audit || {});
+  S.auditOrigin = p.auditOrigin || (S.audit.file ? 'upload' : 'shared');
+  S.auditTag = p.auditTag || '';
   S.auditHeaders = p.auditHeaders || [];
   S.auditRows = p.auditRows || [];
   S.anomalies = Object.assign({ sign:[], audit:[] }, p.anomalies || {});
@@ -1411,15 +1415,21 @@ function showSignSummary(isQuietUpload){
 }
 
 /* ---------- 上传：稽核表 ---------- */
-async function handleAuditFile(file){
-  if(!file) return;
+async function handleAuditFile(file, opts){
+  opts = opts || {};
+  const isQuiet = !!opts.silent;
+  const failModal = (title, html) => {
+    if(isQuiet){ console.warn('全站稽核表加载失败：' + title); }
+    else showModal(title, html);
+  };
+  if(!file) return false;
   let wb = null;
   try{
     const buf = await file.arrayBuffer();
     wb = XLSX.read(buf, { type:'array', cellDates:false });
   }catch(e){
-    showModal('文件读取失败', '<div class="alert">无法解析这个文件：' + esc(e && e.message ? e.message : '格式不支持') + '</div>');
-    return;
+    failModal('文件读取失败', '<div class="alert">无法解析这个文件：' + esc(e && e.message ? e.message : '格式不支持') + '</div>');
+    return false;
   }
   /* ① 宽表：一行一店，项目列打 1/0 或 是/否（按商家ID 对齐） */
   const wideSheets = [];
@@ -1430,9 +1440,9 @@ async function handleAuditFile(file){
   if(wideSheets.length){
     const { cells, meta } = ingestWideSheets(wideSheets);
     if(!cells.length){
-      showModal('稽核表没有可用数据', '<div class="alert">识别到宽表结构，但没有读到任何「商家ID + 项目列」有值的数据行，未导入。</div>' +
+      failModal('稽核表没有可用数据', '<div class="alert">识别到宽表结构，但没有读到任何「商家ID + 项目列」有值的数据行，未导入。</div>' +
         '<p class="note">工作表：' + esc(wb.SheetNames.join('、')) + '</p>');
-      return;
+      return false;
     }
     const used = wideSheets.map(a => a.sheet);
     const ignored = wb.SheetNames.filter(nm => used.indexOf(nm) < 0);
@@ -1441,9 +1451,12 @@ async function handleAuditFile(file){
       colMap:{ sid:null, proj:null, result:null, send:null, date:null }, sheetsMeta:meta, cells, ignoredSheets:ignored };
     S.auditHeaders = [];
     S.auditRows = [];
+    S.auditOrigin = opts.origin || 'upload';
+    S.auditTag = opts.auditTag || '';
     rebuildAudit(); save(); renderAll();
-    showAuditSummary();
-    return;
+    if(isQuiet) toast('已加载全站稽核表：' + S.auditRecs.length + ' 条记录');
+    else showAuditSummary();
+    return true;
   }
   /* ② 长表：商家ID + 项目 + 结果 */
   let best = null, bestName = '';
@@ -1452,23 +1465,27 @@ async function handleAuditFile(file){
     if(a && (!best || a.score > best.score)){ best = a; bestName = nm; }
   }
   if(!best || best.hit < 2){
-    showModal('稽核表表头识别失败', '<div class="alert">没认出稽核表的格式。支持两种：<br>· <b>宽表</b>：一行一家店，含「商家ID」列 + 「合作确认 / 运营方案 / 方案落地 / 运营周报 / 主动服务及拜访」等项目列，值填 <b>1 或 是</b>（合格）、<b>0 或 否</b>（不合格）；<br>· <b>长表</b>：一行一个项目，含「商家ID + 项目 + 稽核结果」三列。</div>' +
+    failModal('稽核表表头识别失败', '<div class="alert">没认出稽核表的格式。支持两种：<br>· <b>宽表</b>：一行一家店，含「商家ID」列 + 「合作确认 / 运营方案 / 方案落地 / 运营周报 / 主动服务及拜访」等项目列，值填 <b>1 或 是</b>（合格）、<b>0 或 否</b>（不合格）；<br>· <b>长表</b>：一行一个项目，含「商家ID + 项目 + 稽核结果」三列。</div>' +
       '<p class="note">文件工作表：' + esc(wb.SheetNames.join('、')) + '</p>');
-    return;
+    return false;
   }
   const missing = AUDIT_ROLES.filter(d => d.req && best.map[d.key] == null).map(d => d.label);
   const t = trimTable(best);
   if(missing.length){
-    showModal('稽核表缺少关键列，未导入', '<div class="alert">缺少关键列：<b>' + esc(missing.join('、')) + '</b>，没有导入任何稽核数据。</div>' +
+    failModal('稽核表缺少关键列，未导入', '<div class="alert">缺少关键列：<b>' + esc(missing.join('、')) + '</b>，没有导入任何稽核数据。</div>' +
       '<p class="note">工作表「' + esc(bestName) + '」识别到的表头：</p><div class="raw" style="font-size:11.5px;line-height:1.8">' + esc(t.headers.filter(Boolean).join(' | ')) + '</div>');
-    return;
+    return false;
   }
   S.audit = { file:file.name, mode:'long', sheet:bestName, headerRow:best.headerRow, rawRows:t.allRows, uploadedAt:new Date().toISOString(),
     sheetsMeta:[], cells:[], colMap:best.map };
   S.auditHeaders = t.headers;
   S.auditRows = t.nonEmpty;
+  S.auditOrigin = opts.origin || 'upload';
+  S.auditTag = opts.auditTag || '';
   rebuildAudit(); save(); renderAll();
-  showAuditSummary();
+  if(isQuiet) toast('已加载全站稽核表：' + S.auditRecs.length + ' 条记录');
+  else showAuditSummary();
+  return true;
 }
 
 function showAuditSummary(){
@@ -2462,6 +2479,7 @@ function init(){
   renderAll();
   if(!restored && S.audit.file) renderAll();
   maybeLoadDefault(restored);
+  maybeLoadDefaultAudit(restored);
 }
 const DEFAULT_SIGN_FILE = 'default-sign.xlsx';
 const DEFAULT_SIGN_DISPLAY_NAME = '续约池12.31(1).xlsx';
@@ -2503,6 +2521,35 @@ async function maybeLoadDefault(restored){
     await handleSignFile(f, { origin:'default', defaultTag:tag, silent:true });
   }catch(e){
     console.warn('默认表自动加载异常', e);
+  }
+}
+
+const DEFAULT_AUDIT_FILE = 'default-audit.xlsx';
+const AUDIT_META = 'audit-meta.json';
+async function maybeLoadDefaultAudit(restored){
+  if(location.protocol === 'file:') return;
+  if(restored && S.audit && S.audit.file && S.auditOrigin === 'upload') return;
+  try{
+    let tag = '';
+    try{
+      const mr = await fetch(AUDIT_META + '?v=' + Date.now(), { cache:'no-store' });
+      if(mr.ok){ const mj = await mr.json(); if(mj && mj.uploadedAt) tag = String(mj.uploadedAt); }
+    }catch(e){}
+    const head = await fetch(DEFAULT_AUDIT_FILE, { method:'HEAD', cache:'no-store' });
+    if(!head.ok){ console.warn('全站稽核表 HEAD 失败 HTTP ' + head.status); return; }
+    tag += '|' + headTagOf(head);
+    if(restored && S.audit && S.audit.file && S.auditTag === tag && (S.auditOrigin === 'shared' || S.auditOrigin === 'default')) return;
+    if(S.audit && S.audit.file && S.auditTag === tag) return;
+    const mr2 = await fetch(AUDIT_META + '?v=' + encodeURIComponent(tag), { cache:'no-store' });
+    let disp = S.audit.file || '餐掌柜-自检模版及合格率计算逻辑.xlsx';
+    if(mr2.ok){ const mj2 = await mr2.json(); if(mj2 && mj2.filename) disp = String(mj2.filename); }
+    const resp = await fetch(DEFAULT_AUDIT_FILE + '?v=' + encodeURIComponent(tag), { cache:'no-store' });
+    if(!resp.ok){ console.warn('全站稽核表拉取失败 HTTP ' + resp.status); return; }
+    const buf = await resp.arrayBuffer();
+    const f = new File([buf], disp, { type:XLSX_MIME });
+    await handleAuditFile(f, { origin:'shared', auditTag:tag, silent:true });
+  }catch(e){
+    console.warn('默认稽核表自动加载异常', e);
   }
 }
 
@@ -2715,8 +2762,35 @@ function requireOpPwd(onOk, actionLabel){
 const OE = {
   open: false, wb: null, fileName: '', fromLocal: false, sheet: '', sourceSheet: '',
   grids: {}, orig: {}, maxC: {}, structural: {}, touched: {},
-  page: 0, pageSize: 200, search: '', sel: null, dirty: false, saving: false, repoCache: null
+  page: 0, pageSize: 200, search: '', sel: null, dirty: false, saving: false, repoCache: null, auditRepoCache: null, kind: 'sign', auditSheets: []
 };
+function oeKindCfg(){
+  return OE.kind === 'audit'
+    ? { file:DEFAULT_AUDIT_FILE, meta:AUDIT_META, label:'稽核仓库表', cacheProp:'auditRepoCache', toastUp:'↑ 上传稽核表到编辑器' }
+    : { file:GH_FILE, meta:GH_META, label:'新签仓库表', cacheProp:'repoCache', toastUp:'↑ 上传新表到编辑器' };
+}
+function oeGetCache(){ return OE[oeKindCfg().cacheProp] || null; }
+function oeSetCache(v){ OE[oeKindCfg().cacheProp] = v; }
+function oeUpdateKindBtns(){
+  const ks = $('#oeKindSign'), ka = $('#oeKindAudit');
+  if(!ks || !ka) return;
+  ks.className = 'oe-btn' + (OE.kind === 'sign' ? ' primary' : '');
+  ka.className = 'oe-btn' + (OE.kind === 'audit' ? ' primary' : '');
+  $('#oeUploadBtn').textContent = oeKindCfg().toastUp;
+}
+async function oeSwitchKind(kind){
+  if(kind !== 'audit' && kind !== 'sign') return;
+  if(OE.kind === kind && OE.wb) return;
+  if(OE.dirty && !confirm('当前表还有未保存到仓库的修改，切换表后这些未保存的改动会丢失。确定切换？')) return;
+  OE.kind = kind;
+  OE.dirty = false;
+  oeUpdateKindBtns();
+  oeRefreshDirtyUI();
+  const ck = oeGetCache();
+  if(ck && !OE.fromLocal) oeUseRepoBuffer(ck.buf, ck.name, ck.at);
+  else if(ck && OE.fromLocal) oeUseRepoBuffer(ck.buf, ck.name, ck.at);
+  else await oeLoadRepoWb(true);
+}
 
 function oeColLetter(c){
   let s = ''; c = c + 1;
@@ -2774,7 +2848,7 @@ function oeRefreshLockUI(){
 }
 function oeSetInfo(){
   const sheets = OE.wb ? OE.wb.SheetNames.length : 0;
-  $('#oeFileInfo').textContent = OE.fileName + '（' + (OE.fromLocal ? '本地上传' : '仓库全站表') + ' · 共 ' + sheets + ' 个工作表）';
+  $('#oeFileInfo').textContent = OE.fileName + '（' + (OE.fromLocal ? '本地上传（未发布）' : oeKindCfg().label) + ' · 共 ' + sheets + ' 个工作表）';
 }
 function oeSelectSheet(sn){
   if(!OE.wb || OE.wb.SheetNames.indexOf(sn) < 0) return;
@@ -2786,10 +2860,14 @@ function oeSelectSheet(sn){
   oeRenderSheetsBar(); oeRenderGrid(); oeSetInfo();
 }
 function oeRenderSheetsBar(){
+  const stars = OE.kind === 'audit' ? (OE.auditSheets || []) : [OE.sourceSheet || S.sign.sheet];
+  const cap = OE.kind === 'audit'
+    ? '★ = 稽核表识别读取的工作表（其余工作表也可点开查看/编辑）'
+    : '★ = 工作台读取的工作表（' + esc(OE.sourceSheet || S.sign.sheet || '') + '）';
   $('#oeSheetsBar').innerHTML = OE.wb.SheetNames.map(nm => {
-    const tag = nm === (OE.sourceSheet || S.sign.sheet) ? ' ★' : '';
+    const tag = stars.indexOf(nm) >= 0 ? ' ★' : '';
     return '<button class="oeshbtn' + (nm === OE.sheet ? ' on' : '') + '" data-oesheet="' + esc(nm) + '">' + esc(nm) + tag + '</button>';
-  }).join('') + '<span style="font-size:11.5px;color:#6e6e73;margin-left:6px">★ = 工作台读取的工作表（' + esc(OE.sourceSheet || S.sign.sheet || '') + '）</span>';
+  }).join('') + '<span style="font-size:11.5px;color:#6e6e73;margin-left:6px">' + cap + '</span>';
 }
 function oeVisibleRows(sn){
   const g = OE.grids[sn] || [];
@@ -3024,22 +3102,30 @@ function oeMarkCleanAfterWrite(){
   oeRefreshDirtyUI();
 }
 
-async function openOnlineEditor(){
+async function openOnlineEditor(kind){
+  OE.kind = (kind === 'audit') ? 'audit' : 'sign';
   $('#oeOverlay').classList.add('on');
   OE.open = true;
   document.body.style.overflow = 'hidden';
+  oeUpdateKindBtns();
   oeRefreshLockUI();
   oeRefreshDirtyUI();
-  if(OE.repoCache && !OE.fromLocal){ oeUseRepoBuffer(OE.repoCache.buf, OE.repoCache.name, OE.repoCache.at); return; }
-  await oeLoadRepoWb(true);
+  // 若切了表类型或尚未加载，载入对应仓库表
+  const curKey = OE.kind + ':' + OE.fileName + ':' + OE.fromLocal;
+  if(OE.wb && OE.loadedKind === OE.kind) return;
+  OE.loadedKind = OE.kind;
+  const ck = oeGetCache();
+  if(ck) oeUseRepoBuffer(ck.buf, ck.name, ck.at);
+  else await oeLoadRepoWb(true);
 }
 function oeUseRepoBuffer(buf, name, at){
   const wb = XLSX.read(buf, { type:'array', cellDates:false });
+  OE.loadedKind = OE.kind;
   oeSetWorkbook(wb, name, false, '');
   if(at){
     const d = new Date(at);
     const hm = String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0');
-    $('#oeFileInfo').title = '仓库表拉取于 ' + hm + '；点右上角「↻ 重拉仓库表」可强制获取最新仓库版本';
+    $('#oeFileInfo').title = '仓库表缓存时间 ' + hm + '；点右上角「↻ 重拉仓库表」可强制获取最新仓库版本';
   }
 }
 function closeOnlineEditor(){
@@ -3049,22 +3135,24 @@ function closeOnlineEditor(){
   document.body.style.overflow = '';
 }
 async function oeLoadRepoWb(force){
-  $('#oeFileInfo').textContent = '正在从仓库拉取全站表（2.3MB，首次慢网络约20-30秒）…';
+  const c = oeKindCfg();
+  $('#oeFileInfo').textContent = '正在从仓库拉取' + c.label + (c.label.indexOf('新签') >= 0 ? '（2.3MB，首次慢网络约20-30秒）…' : '…');
   try{
-    let tag = String(Date.now());
-    let disp = (S.sign && S.sign.file) || DEFAULT_SIGN_DISPLAY_NAME;
+    const tag = String(Date.now());
+    let disp = (c.label.indexOf('新签') >= 0 ? ((S.sign && S.sign.file) || DEFAULT_SIGN_DISPLAY_NAME) : (S.audit.file || '餐掌柜-自检模版及合格率计算逻辑.xlsx'));
     try{
-      const mr = await fetch('meta.json?v=' + tag, { cache:'no-store' });
+      const mr = await fetch(c.meta + '?v=' + tag, { cache:'no-store' });
       if(mr.ok){ const mj = await mr.json(); if(mj && mj.filename) disp = String(mj.filename); }
     }catch(e){}
-    const resp = await fetch(DEFAULT_SIGN_FILE + '?v=' + tag, { cache:'no-store' });
+    const resp = await fetch(c.file + '?v=' + tag, { cache:'no-store' });
     if(!resp.ok) throw new Error('HTTP ' + resp.status);
     const buf = await resp.arrayBuffer();
-    OE.repoCache = { buf:buf, name:disp, at:Date.now() };
+    OE.loadedKind = OE.kind;
+    oeSetCache({ buf:buf, name:disp, at:Date.now() });
     oeUseRepoBuffer(buf, disp, Date.now());
   }catch(e){
-    $('#oeFileInfo').textContent = '拉取仓库表失败：' + (e && e.message ? e.message : e);
-    toast('拉取仓库表失败，请检查网络或改用「上传新表到编辑器」');
+    $('#oeFileInfo').textContent = '拉取' + c.label + '失败：' + (e && e.message ? e.message : e);
+    toast('拉取' + c.label + '失败，请检查网络或改用上传按钮');
   }
 }
 function oeSetWorkbook(wb, dispName, fromLocal, preferSheet){
@@ -3073,16 +3161,37 @@ function oeSetWorkbook(wb, dispName, fromLocal, preferSheet){
   OE.fromLocal = !!fromLocal;
   OE.grids = {}; OE.orig = {}; OE.maxC = {}; OE.structural = {}; OE.touched = {};
   OE.dirty = false; OE.page = 0; OE.sel = null; OE.search = '';
-  // 找工作台会识别的源工作表
-  let best = null, bestName = wb.SheetNames[0] || '';
-  for(const nm of wb.SheetNames){
-    const a = analyzeSheet(wb.Sheets[nm], ROLE_DEFS, nm, false);
-    if(a && (!best || a.score > best.score)){ best = a; bestName = nm; }
+  let startSheet = wb.SheetNames[0] || '';
+  if(OE.kind === 'audit'){
+    const wsList = [];
+    for(const nm of wb.SheetNames){
+      const a = analyzeWideSheet(wb.Sheets[nm], nm);
+      if(a && a.cols.sid >= 0 && a.cols.count >= 2) wsList.push(nm);
+    }
+    if(!wsList.length){
+      let best = null, bestName = startSheet;
+      for(const nm of wb.SheetNames){
+        const a = analyzeSheet(wb.Sheets[nm], AUDIT_ROLES, nm, true);
+        if(a && (!best || a.score > best.score)){ best = a; bestName = nm; }
+      }
+      wsList.push(bestName);
+    }
+    OE.auditSheets = wsList;
+    OE.sourceSheet = wsList[0];
+    if(preferSheet && wb.SheetNames.indexOf(preferSheet) >= 0) startSheet = preferSheet;
+    else if(wb.SheetNames.indexOf('官代常规') >= 0) startSheet = '官代常规';
+    else startSheet = wsList[0];
+  }else{
+    let best = null, bestName = wb.SheetNames[0] || '';
+    for(const nm of wb.SheetNames){
+      const a = analyzeSheet(wb.Sheets[nm], ROLE_DEFS, nm, false);
+      if(a && (!best || a.score > best.score)){ best = a; bestName = nm; }
+    }
+    OE.auditSheets = [];
+    OE.sourceSheet = preferSheet || bestName;
+    startSheet = (preferSheet && wb.SheetNames.indexOf(preferSheet) >= 0) ? preferSheet
+      : (wb.SheetNames.indexOf(S.sign.sheet) >= 0 ? S.sign.sheet : bestName);
   }
-  OE.sourceSheet = preferSheet || bestName;
-  const startSheet = (preferSheet && wb.SheetNames.indexOf(preferSheet) >= 0) ? preferSheet
-    : (wb.SheetNames.indexOf(S.sign.sheet) >= 0 ? S.sign.sheet : bestName);
-  $('#oeDirtyHint').textContent = OE.dirty ? '● 有未保存到仓库的修改' : '✓ 与仓库一致';
   oeRefreshDirtyUI();
   oeSelectSheet(startSheet);
 }
@@ -3091,10 +3200,11 @@ async function oeLoadLocalFileToEditor(file){
   try{
     const buf = await file.arrayBuffer();
     const wb = XLSX.read(buf, { type:'array', cellDates:false });
+    OE.loadedKind = OE.kind;
     oeSetWorkbook(wb, file.name, true, '');
     OE.dirty = true;
     oeRefreshDirtyUI();
-    toast('新表已加载进在线编辑器（未发布）。确认无误后点「保存到仓库（所有人可见）」');
+    toast('已加载到在线编辑器（尚未发布）。确认后点「保存到仓库（所有人可见）」');
   }catch(e){
     toast('读取文件失败：' + (e && e.message ? e.message : e));
   }
@@ -3121,6 +3231,7 @@ async function oeSaveToRepo(){
 }
 async function oeSaveToRepoInner(){
   if(!OE.wb || OE.saving) return;
+  const c = oeKindCfg();
   const token = getPat();
   if(!token){ oeAskPatForEditor(); return; }
   const btn = $('#oeSaveRepoBtn');
@@ -3130,27 +3241,39 @@ async function oeSaveToRepoInner(){
     btn.textContent = '正在打包 Excel…';
     await new Promise(r => setTimeout(r, 30));
     const bytes = oeBuildBytes();
-    // 保存前先自检：新签表关键列必须在，防止把全站表弄坏
+    // 保存前先自检格式，防止把全站表弄坏
     const testWb = XLSX.read(bytes, { type:'array', cellDates:false });
-    let best = null, bestName = '';
-    for(const nm of testWb.SheetNames){
-      const a = analyzeSheet(testWb.Sheets[nm], ROLE_DEFS, nm, false);
-      if(a && (!best || a.score > best.score)){ best = a; bestName = nm; }
+    if(OE.kind === 'audit'){
+      let hasWide = false;
+      for(const nm of testWb.SheetNames){ const a = analyzeWideSheet(testWb.Sheets[nm], nm); if(a && a.cols.sid >= 0 && a.cols.count >= 2){ hasWide = true; break; } }
+      if(!hasWide){
+        let best = null;
+        for(const nm of testWb.SheetNames){ const a = analyzeSheet(testWb.Sheets[nm], AUDIT_ROLES, nm, true); if(a && (!best || a.score > best.score)) best = a; }
+        if(!best || best.hit < 2) throw new Error('没认出稽核表格式（需宽表或长表），为防止弄坏全站表，本次未发布');
+        const missing = AUDIT_ROLES.filter(d => d.req && best.map[d.key] == null).map(d => d.label);
+        if(missing.length) throw new Error('稽核表缺少关键列（' + missing.join('、') + '），未发布');
+      }
+    }else{
+      let best = null, bestName = '';
+      for(const nm of testWb.SheetNames){
+        const a = analyzeSheet(testWb.Sheets[nm], ROLE_DEFS, nm, false);
+        if(a && (!best || a.score > best.score)){ best = a; bestName = nm; }
+      }
+      if(!best || best.hit === 0) throw new Error('找不到带「商家ID/店名/城市/运营/合同生效日」表头的工作表，未发布');
+      const missing = ROLE_DEFS.filter(d => d.req && best.map[d.key] == null).map(d => d.label);
+      if(missing.length) throw new Error('缺少关键列（' + missing.join('、') + '），为防止弄坏全站表，本次未发布');
     }
-    if(!best || best.hit === 0) throw new Error('找不到带「商家ID/店名/城市/运营/合同生效日」表头的工作表，未发布');
-    const missing = ROLE_DEFS.filter(d => d.req && best.map[d.key] == null).map(d => d.label);
-    if(missing.length) throw new Error('缺少关键列（' + missing.join('、') + '），为防止弄坏全站表，本次未发布');
 
     btn.textContent = '正在提交到 GitHub 仓库…';
     const b64 = bufToBase64(bytes);
     const auth = { 'authorization':'Bearer ' + token, 'accept':'application/vnd.github+json', 'x-github-api-version':'2022-11-28' };
-    const getR = await fetch(GH_API + '/repos/' + GH_REPO + '/contents/' + GH_FILE + '?ref=' + GH_BRANCH, { headers:auth, cache:'no-store' });
+    const getR = await fetch(GH_API + '/repos/' + GH_REPO + '/contents/' + c.file + '?ref=' + GH_BRANCH, { headers:auth, cache:'no-store' });
     let sha = '';
     if(getR.status === 200){ const j = await getR.json(); sha = j.sha || ''; }
     else if(getR.status === 401 || getR.status === 403) throw new Error('令牌无效或权限不足（需 Contents Read and write）');
-    const body = { message:'在线表格编辑保存全站表', content:b64, branch:GH_BRANCH };
+    const body = { message:'在线编辑保存全站' + (OE.kind === 'audit' ? '稽核表' : '新签表'), content:b64, branch:GH_BRANCH };
     if(sha) body.sha = sha;
-    const putR = await fetch(GH_API + '/repos/' + GH_REPO + '/contents/' + GH_FILE, {
+    const putR = await fetch(GH_API + '/repos/' + GH_REPO + '/contents/' + c.file, {
       method:'PUT', headers:Object.assign({ 'content-type':'application/json' }, auth), body:JSON.stringify(body)
     });
     let pj = null; try{ pj = await putR.json(); }catch(e){}
@@ -3161,29 +3284,34 @@ async function oeSaveToRepoInner(){
       }
       throw new Error(msg);
     }
-    const saveName = OE.fileName || DEFAULT_SIGN_DISPLAY_NAME;
-    OE.repoCache = { buf:bytes, name:saveName, at:Date.now() };
+    const saveName = OE.fileName || (OE.kind === 'audit' ? '稽核表.xlsx' : DEFAULT_SIGN_DISPLAY_NAME);
+    oeSetCache({ buf:bytes, name:saveName, at:Date.now() });
     try{
       const metaBody = JSON.stringify({ filename:saveName, size:bytes.byteLength || bytes.length, uploadedAt:new Date().toISOString() });
       const metaB64 = btoa(unescape(encodeURIComponent(metaBody)));
-      const gm = await fetch(GH_API + '/repos/' + GH_REPO + '/contents/' + GH_META + '?ref=' + GH_BRANCH, { headers:auth, cache:'no-store' });
+      const gm = await fetch(GH_API + '/repos/' + GH_REPO + '/contents/' + c.meta + '?ref=' + GH_BRANCH, { headers:auth, cache:'no-store' });
       let msha = '';
       if(gm.ok){ const mj = await gm.json(); msha = mj.sha || ''; }
-      const mput = { message:'更新全站表信息', content:metaB64, branch:GH_BRANCH };
+      const mput = { message:'更新全站表信息：' + saveName, content:metaB64, branch:GH_BRANCH };
       if(msha) mput.sha = msha;
-      await fetch(GH_API + '/repos/' + GH_REPO + '/contents/' + GH_META, { method:'PUT', headers:Object.assign({ 'content-type':'application/json' }, auth), body:JSON.stringify(mput) });
+      await fetch(GH_API + '/repos/' + GH_REPO + '/contents/' + c.meta, { method:'PUT', headers:Object.assign({ 'content-type':'application/json' }, auth), body:JSON.stringify(mput) });
     }catch(me){ console.warn('meta 更新失败（不影响表）', me); }
 
     // 本机工作台立即应用最新数据；其他访客刷新后约 1 分钟自动生效
     const fObj = new File([bytes], saveName, { type:XLSX_MIME });
-    await handleSignFile(fObj, { origin:'shared', silent:true });
-    S.dataOrigin = 'shared';
+    if(OE.kind === 'audit'){
+      await handleAuditFile(fObj, { origin:'shared', auditTag:'', silent:true });
+      S.auditOrigin = 'shared';
+    }else{
+      await handleSignFile(fObj, { origin:'shared', silent:true });
+      S.dataOrigin = 'shared';
+    }
     save();
     oeMarkCleanAfterWrite();
     OE.fromLocal = false;
     oeSetInfo();
     btn.textContent = '✓ 已保存到仓库';
-    toast('已保存到仓库！所有人刷新网站（约1分钟内生效）都会看到新表');
+    toast('已保存到仓库' + (OE.kind === 'audit' ? '稽核表' : '') + '！所有人刷新网站（约1分钟内生效）都会看到新表');
     setTimeout(() => { btn.textContent = oldTxt; }, 4000);
   }catch(e){
     btn.textContent = oldTxt;
@@ -3213,11 +3341,15 @@ function oeDownloadCopy(){
 
 /* 事件绑定 */
 function oeBindEvents(){
-$('#btnOnlineEdit').addEventListener('click', () => openOnlineEditor());
+$('#btnOnlineEdit').addEventListener('click', () => openOnlineEditor('sign'));
+$('#btnOnlineAuditEdit').addEventListener('click', () => openOnlineEditor('audit'));
+$('#oeKindSign').addEventListener('click', () => oeSwitchKind('sign'));
+$('#oeKindAudit').addEventListener('click', () => oeSwitchKind('audit'));
 $('#oeCloseBtn').addEventListener('click', closeOnlineEditor);
 $('#oeReloadRepoBtn').addEventListener('click', () => {
   if(OE.dirty && !confirm('当前有未保存的修改，重新拉取仓库表会丢弃这些未保存修改。继续？')) return;
-  OE.repoCache = null;
+  oeSetCache(null);
+  OE.loadedKind = '';
   oeLoadRepoWb(true);
 });
 $('#oeLockBadgeBtn').addEventListener('click', () => {
@@ -3363,6 +3495,7 @@ document.addEventListener('DOMContentLoaded', init);
 <div id="oeOverlay">
   <div class="oe-top">
     <h3>📝 仓库表格在线编辑</h3>
+    <button class="oe-btn primary" id="oeKindSign">📘 新签仓库表</button><button class="oe-btn" id="oeKindAudit">📋 稽核仓库表</button>
     <span class="sub" id="oeFileInfo">正在加载仓库表…</span>
     <button class="oe-btn" id="oeLockBadgeBtn">🔒 编辑未解锁</button>
     <span class="oe-grow"></span>
