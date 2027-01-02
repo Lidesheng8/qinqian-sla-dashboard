@@ -2833,22 +2833,36 @@ function oeRenderGrid(){
   $('#oePageInfo').textContent = '第 ' + (OE.page + 1) + ' / ' + pages + ' 页（共 ' + g.length + ' 行）';
   $('#oeStatLine').textContent = '工作表「' + sn + '」：' + g.length + ' 行 × ' + mc + ' 列' + (OE.search ? (' · 搜索匹配 ' + Math.max(0, vis.length - (sn && vis[0] === 0 ? 1 : 0)) + ' 行') : '');
 }
+function oeUpdateCellDom(r, c){
+  const td = document.getElementById('oe-c-' + r + '-' + c);
+  if(!td || td.querySelector('input')) return;
+  const txt = oeCellText(OE.sheet, r, c);
+  td.textContent = txt;
+  td.title = txt;
+}
 function oeSelectCell(r, c, noScroll){
   if(!OE.wb) return;
   const sn = OE.sheet;
   const g = OE.grids[sn];
-  if(r < 0 || r >= g.length || c < 0 || c >= OE.maxC[sn]) return;
-  // 若不在当前筛选页，调整页码
+  if(!g || r < 0 || r >= g.length || c < 0 || c >= OE.maxC[sn]) return;
   const vis = oeVisibleRows(sn);
   const idx = vis.indexOf(r);
+  let pageChanged = false;
   if(idx >= 0){
     const p = Math.floor(idx / OE.pageSize);
-    if(p !== OE.page) OE.page = p;
+    if(p !== OE.page){ OE.page = p; pageChanged = true; }
   }
   OE.sel = { r, c };
+  if(pageChanged) oeRenderGrid();
+  else {
+    document.querySelectorAll('#oeTable td.oesel').forEach(el => el.classList.remove('oesel'));
+    const cur = document.getElementById('oe-c-' + r + '-' + c);
+    if(cur) cur.classList.add('oesel');
+  }
   $('#oeRefBox').value = oeColLetter(c) + (r + 1);
-  $('#oeFormulaInput').value = oeCellText(sn, r, c) !== '' ? String(oeRawAt(sn, r, c) == null ? '' : oeRawAt(sn, r, c)) : '';
-  oeRenderGrid();
+  const fv = oeRawAt(sn, r, c);
+  const fb = $('#oeFormulaInput');
+  if(document.activeElement !== fb) fb.value = fv == null ? '' : String(fv);
   if(!noScroll){
     const td = document.getElementById('oe-c-' + r + '-' + c);
     if(td && td.scrollIntoView) td.scrollIntoView({ block:'nearest', inline:'nearest' });
@@ -2867,6 +2881,7 @@ function oeApplyCellValue(r, c, val){
 }
 function oeCommitCell(r, c, val, nextMove){
   oeApplyCellValue(r, c, val);
+  oeUpdateCellDom(r, c);
   if(nextMove){
     const sn = OE.sheet;
     const vis = oeVisibleRows(sn);
@@ -2876,7 +2891,7 @@ function oeCommitCell(r, c, val, nextMove){
       if(idx >= 0) nr = vis[Math.max(0, Math.min(vis.length - 1, idx + nextMove.dr))];
       else nr = Math.max(0, Math.min(vis.length - 1, r + nextMove.dr));
     }
-    let nc = Math.max(0, c + (nextMove.dc || 0));
+    let nc = Math.max(0, Math.min(OE.maxC[sn] - 1, c + (nextMove.dc || 0)));
     oeSelectCell(nr, nc, false);
   }else{
     oeSelectCell(r, c, true);
@@ -2887,6 +2902,8 @@ function oeStartInline(r, c){
     requireOpPwd(() => { oeRefreshLockUI(); oeStartInline(r, c); }, '在线编辑表格');
     return;
   }
+  const prevInp = document.getElementById('oeInlineInput');
+  if(prevInp){ try{ prevInp.blur(); }catch(e){} }
   oeSelectCell(r, c, true);
   const sn = OE.sheet;
   const td = document.getElementById('oe-c-' + r + '-' + c);
@@ -2902,8 +2919,22 @@ function oeStartInline(r, c){
   const finish = (saveIt, next) => {
     if(done) return;
     done = true;
-    if(saveIt) oeCommitCell(r, c, inp.value, next);
-    else oeRenderGrid();
+    const v = inp.value;
+    if(saveIt){ oeApplyCellValue(r, c, v); }
+    if(document.getElementById('oe-c-' + r + '-' + c) === td) td.textContent = oeCellText(sn, r, c);
+    if(saveIt && next){
+      const vis = oeVisibleRows(sn);
+      const idx = vis.indexOf(r);
+      let nr = r;
+      if(next.dr){
+        if(idx >= 0) nr = vis[Math.max(0, Math.min(vis.length - 1, idx + next.dr))];
+        else nr = Math.max(0, Math.min(vis.length - 1, r + next.dr));
+      }
+      const nc = Math.max(0, Math.min(OE.maxC[sn] - 1, c + (next.dc || 0)));
+      oeSelectCell(nr, nc, false);
+    }else{
+      oeSelectCell(r, c, true);
+    }
   };
   inp.onkeydown = e => {
     if(e.key === 'Enter'){ e.preventDefault(); finish(true, { dr:1 }); }
@@ -2936,8 +2967,8 @@ function oePasteGrid(e){
     cols.forEach((val, j) => { oeApplyCellValue(r0 + i, c0 + j, val); });
     rowsTouched++;
   });
-  oeRenderGrid();
   oeSelectCell(r0, c0, true);
+  oeRenderGrid();
   toast('已粘贴 ' + rowsTouched + ' 行（未保存，点右上角「保存到仓库」才发布全站）');
 }
 function oeBuildBytes(){
