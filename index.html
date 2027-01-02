@@ -280,6 +280,14 @@ td.nm small{color:var(--muted);font-size:10.5px}
 .splitline .seg{display:flex;align-items:center;gap:6px}
 .splitline .sw{width:8px;height:8px;border-radius:3px}
 
+/* 稽核与运营占比：统计范围切换（全部 / 月份） */
+.scopebar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:#fff;border:1px solid #e5e5ea;border-radius:10px;padding:8px 12px;margin-bottom:12px;font-size:12px}
+.scopebar .lb{color:#6e6e73;font-weight:600;margin-right:2px}
+.scopebar .sep{width:1px;height:18px;background:#e5e5ea;margin:0 6px}
+.mspill{border:1px solid #d1d1d6;background:#f5f5f7;color:#1d1d1f;border-radius:999px;padding:3px 11px;font-size:12px;cursor:pointer;line-height:1.5}
+.mspill:hover{border-color:#5e5ce6;color:#5e5ce6}
+.mspill.on{background:#5e5ce6;border-color:#5e5ce6;color:#fff;font-weight:600}
+.mspill.tp.on{background:#1d1d1f;border-color:#1d1d1f;color:#fff}
 /* 运营占比 */
 .ops{padding:13px 15px}
 .ops .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px 24px}
@@ -539,15 +547,18 @@ td.nm small{color:var(--muted);font-size:10.5px}
         <button class="btn sm" id="btnAudit3">↑ 上传 / 重传稽核表</button>
       </div>
 
+      <div class="scopebar" id="scopeBar"></div>
       <div class="stats" id="statCards"></div>
 
       <div class="legend">
         <span><i class="sw" style="display:inline-block;width:8px;height:8px;border-radius:2px;background:#5e5ce6;margin-right:5px"></i>官代常规</span>
         <span><i class="sw" style="display:inline-block;width:8px;height:8px;border-radius:2px;background:#ff9f0a;margin-right:5px"></i>补贴专项</span>
+        <span><i class="sw" style="display:inline-block;width:8px;height:8px;border-radius:2px;background:#8e8e93;margin-right:5px"></i>无忧续约</span>
       </div>
       <div class="card ops">
         <div class="sec-head" style="margin-bottom:8px">
           <h4 style="margin:0;font-size:12.5px;font-weight:650">运营占比</h4>
+          <span class="tag" id="opsScopeTag">全部</span>
           <span class="note" id="opsNote"></span>
         </div>
         <div class="grid" id="opsGrid"></div>
@@ -1938,35 +1949,88 @@ function renderTable(){
   if(ckAll) ckAll.checked = rows.length > 0 && rows.every(r => SEL.has(r.skey));
 }
 
-/* ---------- 渲染：稽核统计卡 ---------- */
+/* ---------- 渲染：稽核统计卡 + 统计范围（全部 / 月份） ---------- */
 function pct(v){ return v == null ? '—' : (v * 100).toFixed(1) + '%'; }
-function renderStats(){
-  const items = itemsOf(S.tab);
-  const st = auditStat(items);
+var MS = { month: '', cat: 'all' };
+function msTypeLabel(c){
+  return c === 'all' ? '全部类型' : (CAT[c] || c);
+}
+function statMonths(){
+  const set = new Set();
+  S.stores.forEach(s => { const m = String(s.effISO || s.baseISO || '').slice(0,7); if(/^\d{4}-\d{2}$/.test(m)) set.add(m); });
+  S.items.forEach(it => { const m = String(it.due || '').slice(0,7); if(/^\d{4}-\d{2}$/.test(m)) set.add(m); });
+  return Array.from(set).sort().reverse();
+}
+function renderScopeBar(){
+  const el = $('#scopeBar');
+  if(!el) return;
+  const months = statMonths();
+  if(MS.month && months.indexOf(MS.month) < 0) MS.month = '';
+  const tbtn = (m, label) => '<button type="button" class="mspill' + (MS.month === m ? ' on' : '') + '" data-ms-month="' + m + '">' + label + '</button>';
+  const cbtn = (c, label) => '<button type="button" class="mspill tp' + (MS.cat === c ? ' on' : '') + '" data-ms-cat="' + c + '">' + label + '</button>';
   const cats = catCounts();
-  const grand = cats.subsidy + cats.regular + (cats.wuyou || 0) + cats.unmapped;
-  if(S.tab === 'wuyou'){
-    const all = wuyouStoresAll();
-    const filt = filteredWuyouStores();
+  let html = '<span class="lb">时间</span>' + tbtn('', '全部') + months.map(m => tbtn(m, m)).join('');
+  html += '<span class="sep"></span><span class="lb">类型</span>' +
+    cbtn('all', '全部类型') + cbtn('regular', '官代常规') + cbtn('subsidy', '补贴专项') + cbtn('wuyou', '无忧续约') +
+    (cats.unmapped ? cbtn('unmapped', '未映射') : '');
+  el.innerHTML = html;
+}
+document.addEventListener('click', e => {
+  const b = e.target && e.target.closest ? e.target.closest('[data-ms-month],[data-ms-cat]') : null;
+  if(!b) return;
+  if(b.hasAttribute('data-ms-month')) MS.month = b.getAttribute('data-ms-month');
+  else MS.cat = b.getAttribute('data-ms-cat');
+  renderStats();
+  renderOps();
+});
+function msScopeItems(){
+  return S.items.filter(it => {
+    if(MS.cat !== 'all' && it.cat !== MS.cat) return false;
+    if(MS.month && String(it.due || '').slice(0,7) !== MS.month) return false;
+    return true;
+  });
+}
+function msScopeStores(){
+  return S.stores.filter(s => {
+    if(MS.cat !== 'all' && s.cat !== MS.cat) return false;
+    if(MS.month && String(s.effISO || s.baseISO || '').slice(0,7) !== MS.month) return false;
+    return true;
+  });
+}
+function renderStats(){
+  renderScopeBar();
+  const scopeTxt = msTypeLabel(MS.cat) + ' · ' + (MS.month || '全部时间');
+  const cats = catCounts();
+  const grand = cats.subsidy + cats.regular + (cats.wuyou || 0) + (cats.unmapped || 0);
+  const grandSplit =
+    '<span class="seg"><i class="sw" style="background:#5e5ce6"></i>官代常规 <b>' + cats.regular + '</b> 家</span>' +
+    '<span class="seg"><i class="sw" style="background:#ff9f0a"></i>补贴专项 <b>' + cats.subsidy + '</b> 家</span>' +
+    ((cats.wuyou || 0) ? '<span class="seg"><i class="sw" style="background:#8e8e93"></i>无忧续约 <b>' + cats.wuyou + '</b> 家</span>' : '') +
+    (cats.unmapped ? '<span class="seg" style="color:#ff9500"><i class="sw" style="background:#ff9500"></i>未映射 <b>' + cats.unmapped + '</b> 家</span>' : '');
+
+  if(MS.cat === 'wuyou'){
+    const ws = msScopeStores();
     const byO = {};
-    all.forEach(s => { byO[s.op] = (byO[s.op] || 0) + 1; });
+    ws.forEach(s => { byO[s.op] = (byO[s.op] || 0) + 1; });
     const opsRows = Object.entries(byO).sort((a,b) => b[1]-a[1]).map(([o,n]) =>
       '<div class="row"><span style="min-width:56px">' + esc(o) + '</span>' +
-      '<span class="minitrack"><i style="width:' + (all.length ? (n/all.length)*100 : 0) + '%;background:#8e8e93"></i></span>' +
+      '<span class="minitrack"><i style="width:' + (ws.length ? (n/ws.length)*100 : 0) + '%;background:#8e8e93"></i></span>' +
       '<span style="text-align:right;font-variant-numeric:tabular-nums">' + n + ' 家</span></div>'
     ).join('');
     $('#statCards').innerHTML =
-      '<div class="stat"><div class="h">本类家数 <span class="scope">官代无忧续约专享</span></div>' +
-        '<div class="v"><span class="n">' + all.length + '</span><span class="u">家门店</span></div>' +
-        '<div class="sub">不做项目、不纳入 SLA 稽核统计</div></div>' +
+      '<div class="stat"><div class="h">本类家数 <span class="scope">' + scopeTxt + '</span></div>' +
+        '<div class="v"><span class="n">' + ws.length + '</span><span class="u">家门店</span></div>' +
+        '<div class="sub">不做项目、不纳入 SLA 稽核统计' + (MS.month ? '（月份按合同生效日归属）' : '') + '</div></div>' +
       '<div class="stat"><div class="h">按运营拆账 <span class="scope all">用于对数</span></div>' +
-        '<div style="margin-top:8px;max-height:210px;overflow:auto">' + opsRows + '</div></div>' +
+        '<div style="margin-top:8px;max-height:210px;overflow:auto">' + (opsRows || '<div class="note">该范围内没有门店</div>') + '</div></div>' +
       '<div class="stat"><div class="h">对数方式 <span class="scope">小贴士</span></div>' +
-        '<div class="sub" style="line-height:1.8;margin-top:8px">· 补贴专项 ' + cats.subsidy + ' + 官代常规 ' + cats.regular + ' + 无忧续约 ' + all.length + ' = <b>' + grand + '</b> 家（全部门店数）<br>· 当前筛选后 <b>' + filt.length + '</b> 家<br>· 点上方「导出 Excel」可把筛选后的门店导出核对</div></div>';
+        '<div class="sub" style="line-height:1.8;margin-top:8px">· 官代常规 ' + cats.regular + ' + 补贴专项 ' + cats.subsidy + ' + 无忧续约 ' + (cats.wuyou || 0) + ' = <b>' + grand + '</b> 家（全表总门店）<br>· 当前范围 <b>' + ws.length + '</b> 家<br>· 点上方「时间」里的「全部」或具体月份切换口径</div></div>';
     return;
   }
-  const covery = st.total ? st.audited / st.total : 0;
 
+  const items = msScopeItems();
+  const st = auditStat(items);
+  const covery = st.total ? st.audited / st.total : 0;
   const projBars = PROJ.map(p => {
     const b = st.byProj[p.key];
     const aud = b.ok + b.bad;
@@ -1977,26 +2041,32 @@ function renderStats(){
       '<span style="text-align:right">' + (rate == null ? '待稽核' : pct(rate) + ' · ' + aud + '') + '</span></div>';
   }).join('');
 
+  const storeSet = new Set(items.map(it => it.skey));
+  const perCatStores = {};
+  items.forEach(it => { if(it.cat) (perCatStores[it.cat] = perCatStores[it.cat] || new Set()).add(it.skey); });
+  const regN = perCatStores.regular ? perCatStores.regular.size : 0;
+  const subN = perCatStores.subsidy ? perCatStores.subsidy.size : 0;
+  const unmN = perCatStores.unmapped ? perCatStores.unmapped.size : 0;
+
   $('#statCards').innerHTML =
     '<div class="stat">' +
-      '<div class="h">合格率 <span class="scope">' + CAT[S.tab] + '</span></div>' +
+      '<div class="h">合格率 <span class="scope">' + scopeTxt + '</span></div>' +
       '<div class="v"><span class="n">' + pct(st.rate) + '</span><span class="u">合格 ' + st.ok + ' / 已出结果 ' + st.audited + '</span></div>' +
       '<div class="projmini">' + projBars + '</div>' +
-      '<div class="sub">口径：合格项目数 ÷ 已出稽核结果项目数</div>' +
+      '<div class="sub">口径：合格项目数 ÷ 已出稽核结果项目数' + (MS.month ? ' · 按项目到期月份' : '') + '</div>' +
     '</div>' +
     '<div class="stat">' +
-      '<div class="h">全部门店数 <span class="scope all">全部类型</span></div>' +
-      '<div class="v"><span class="n">' + grand + '</span><span class="u">家门店</span></div>' +
+      '<div class="h">范围内涉及门店 <span class="scope all">' + scopeTxt + '</span></div>' +
+      '<div class="v"><span class="n">' + storeSet.size + '</span><span class="u">家门店</span></div>' +
       '<div class="splitline">' +
-        '<span class="seg"><i class="sw" style="background:#5e5ce6"></i>官代常规 <b>' + cats.regular + '</b> 家</span>' +
-        '<span class="seg"><i class="sw" style="background:#ff9f0a"></i>补贴专项 <b>' + cats.subsidy + '</b> 家</span>' +
-        ((cats.wuyou || 0) ? '<span class="seg"><i class="sw" style="background:#8e8e93"></i>无忧续约 <b>' + cats.wuyou + '</b> 家</span>' : '') +
-        (cats.unmapped ? '<span class="seg" style="color:#ff9500"><i class="sw" style="background:#ff9500"></i>未映射 <b>' + cats.unmapped + '</b> 家</span>' : '') +
+        (MS.cat === 'all' || MS.cat === 'regular' ? '<span class="seg"><i class="sw" style="background:#5e5ce6"></i>官代常规 <b>' + regN + '</b> 家</span>' : '') +
+        (MS.cat === 'all' || MS.cat === 'subsidy' ? '<span class="seg"><i class="sw" style="background:#ff9f0a"></i>补贴专项 <b>' + subN + '</b> 家</span>' : '') +
+        (unmN ? '<span class="seg" style="color:#ff9500"><i class="sw" style="background:#ff9500"></i>未映射 <b>' + unmN + '</b> 家</span>' : '') +
       '</div>' +
-      '<div class="sub">本页「' + CAT[S.tab] + '」待办门店 <b>' + new Set(items.map(i => i.skey)).size + '</b> 家 · 项目 <b>' + st.total + '</b> 项</div>' +
+      '<div class="sub">全表总门店 <b>' + grand + '</b> 家（官代常规 ' + cats.regular + ' · 补贴专项 ' + cats.subsidy + (cats.wuyou ? ' · 无忧续约 ' + cats.wuyou : '') + '）<br>本范围 SLA 项目共 <b>' + st.total + '</b> 项</div>' +
     '</div>' +
     '<div class="stat">' +
-      '<div class="h">稽核进度 <span class="scope">' + CAT[S.tab] + '</span></div>' +
+      '<div class="h">稽核进度 <span class="scope">' + scopeTxt + '</span></div>' +
       '<div class="v"><span class="n">' + st.audited + '</span><span class="u">/ ' + st.total + ' 项已稽核（' + pct(covery) + '）</span></div>' +
       '<span class="minitrack" style="margin-top:10px"><i style="width:' + (covery * 100) + '%;background:#5e5ce6"></i></span>' +
       '<div class="sub">合格 <b style="color:#248a3d">' + st.ok + '</b> · 不合格 <b style="color:#d70015">' + st.bad + '</b> · 待稽核 <b>' + st.pend + '</b>' +
@@ -2004,10 +2074,11 @@ function renderStats(){
     '</div>';
 }
 
-/* ---------- 渲染：运营占比（全类型） ---------- */
+/* ---------- 渲染：运营占比（跟随统计范围：全部 / 月份、类型） ---------- */
 function renderOps(){
+  const stores = msScopeStores();
   const byOp = {};
-  for(const s of S.stores){
+  for(const s of stores){
     const o = s.op || '—';
     const rec = byOp[o] = byOp[o] || { op:o, total:0, regular:0, subsidy:0, unmapped:0, tags:{} };
     rec.total++;
@@ -2019,15 +2090,12 @@ function renderOps(){
   const max = list.length ? list[0].total : 0;
   $('#opsGrid').innerHTML = list.map(r => {
     const w = max ? (r.total / max) * 100 : 0;
-    const regW = max ? (r.regular / max) * 100 : 0;
-    const subW = max ? (r.subsidy / max) * 100 : 0;
-    const unmW = max ? (r.unmapped / max) * 100 : 0;
     const tags = Object.keys(r.tags).sort((a, b) => r.tags[b].n - r.tags[a].n).slice(0, 4)
       .map(t => '<span class="optag ' + (r.tags[t].cat === 'subsidy' ? 'sub' : r.tags[t].cat === 'regular' ? 'reg' : '') + '">' + esc(t) + ' ×' + r.tags[t].n + '</span>').join('');
     return '<div class="opitem">' +
       '<div class="opline"><span class="opn" title="' + esc(r.op) + '">' + esc(r.op) + '</span>' +
         '<span class="opv"><b>' + r.total + '</b> 家</span>' +
-        '<span class="opx">官代常规 ' + r.regular + ' · 补贴专项 ' + r.subsidy + (r.wuyou ? ' · 无忧续约 ' + r.wuyou : '') + (r.unmapped ? ' · 未映射 ' + r.unmapped : '') + '</span></div>' +
+        '<span class="opx">' + (MS.cat === 'all' || MS.cat === 'regular' ? '官代常规 ' + r.regular : '') + ((MS.cat === 'all') ? ' · ' : '') + (MS.cat === 'all' || MS.cat === 'subsidy' ? '补贴专项 ' + r.subsidy : '') + (MS.cat === 'all' && r.wuyou ? ' · 无忧续约 ' + r.wuyou : '') + ((MS.cat === 'wuyou' || r.wuyou) && MS.cat !== 'all' ? '无忧续约 ' + (r.wuyou || 0) : '') + '</span></div>' +
       '<span class="optrack" style="width:' + w + '%">' +
         '<i style="width:' + (r.total ? (r.regular / r.total) * 100 : 0) + '%;background:#5e5ce6"></i>' +
         '<i style="width:' + (r.total ? (r.subsidy / r.total) * 100 : 0) + '%;background:#ff9f0a"></i>' +
@@ -2035,8 +2103,10 @@ function renderOps(){
         '<i style="width:' + (r.total ? (r.unmapped / r.total) * 100 : 0) + '%;background:#ff9500"></i>' +
       '</span>' +
       '<div class="optags">' + tags + '</div></div>';
-  }).join('') || '<div class="note">当前没有门店数据。</div>';
-  $('#opsNote').textContent = list.length + ' 位运营 · 按门店数排序（含全部类型）';
+  }).join('') || '<div class="note" style="padding:12px 4px">当前统计范围（' + esc(msTypeLabel(MS.cat) + ' · ' + (MS.month || '全部时间')) + '）内没有门店。</div>';
+  $('#opsNote').textContent = msTypeLabel(MS.cat) + ' · ' + (MS.month ? MS.month + '（按合同生效月）' : '全部月份') + ' · ' + list.length + ' 位运营 · 共 ' + stores.length + ' 家';
+  const tagEl = $('#opsScopeTag');
+  if(tagEl) tagEl.textContent = (MS.month || '全部') + ' · ' + msTypeLabel(MS.cat);
 }
 
 /* ---------- 渲染：稽核记录表 ---------- */
