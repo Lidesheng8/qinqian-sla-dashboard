@@ -579,6 +579,7 @@ table.oetable{border-collapse:separate;border-spacing:0;font-size:12px;table-lay
         <span class="spacer"></span>
         <button class="btn sm" id="btnAudit3">↑ 上传 / 重传稽核表</button>
           <button class="btn sm" id="btnOnlineAuditEdit" title="打开仓库里的全站稽核表在线编辑，保存后所有人自动加载（编辑需密码）">📝 在线编辑全站稽核表</button>
+          <button class="btn sm" id="btnSyncAuditGen" title="按当前新签表自动填充稽核表的商管/物理城市/商家id/商家名称/产品名称/合同生效日期，已存在商家的项目稽核结果保留（需密码）">↻ 按新签表生成稽核行</button>
       </div>
 
       <div class="scopebar" id="scopeBar"></div>
@@ -1064,6 +1065,7 @@ function rebuildStores(){
   const cm = S.colMap, out = [], anom = [];
   const seen = new Set();
   let dup = 0, used = 0;
+  const sgIdx = (S.headers || []).findIndex(h => normHdr(h) === '商管');
   S.rows.forEach((row, i) => {
     const excelRow = (S.sign.headerRow || 0) + i + 2;
     const sid = cleanId(cellAt(row, cm.sid));
@@ -1084,6 +1086,8 @@ function rebuildStores(){
     const st = {
       sid, name: name || '（未命名门店）',
       city: txt(cellAt(row, cm.city)) || '—',
+      sg: sgIdx >= 0 ? txt(cellAt(row, sgIdx)) : '',
+      prod: (S.typeCol !== null && S.typeCol !== undefined && S.typeCol >= 0) ? txt(cellAt(row, S.typeCol)) : '',
       op: cleanOpName(cellAt(row, cm.op)),
       contract: txt(cellAt(row, cm.contract)),
       tv: tv || '（空）',
@@ -2553,6 +2557,179 @@ async function maybeLoadDefaultAudit(restored){
   }
 }
 
+function signRawRowOfStore(st){
+  const hr = (S.sign && S.sign.headerRow) || 0;
+  const idx = st.rowNum - hr - 2;
+  return (idx >= 0 && idx < S.rows.length) ? S.rows[idx] : null;
+}
+async function autoGenerateAuditFromSign(opts){
+  opts = opts || {};
+  if(!S.stores || !S.stores.length) throw new Error('当前还没有新签表门店数据，无法生成稽核行');
+  const token = getPat();
+  if(!token) throw new Error('未配置 GitHub Token，无法写回稽核仓库表');
+  const auth = { 'authorization':'Bearer ' + token, 'accept':'application/vnd.github+json', 'x-github-api-version':'2022-11-28' };
+
+  // 1. 通过 GitHub API 取仓库最新稽核表（拿到最新 sha，避免 CDN 缓存延迟）
+  const getR = await fetch(GH_API + '/repos/' + GH_REPO + '/contents/' + DEFAULT_AUDIT_FILE + '?ref=' + GH_BRANCH, { headers:auth, cache:'no-store' });
+  if(!getR.ok) throw new Error('读取仓库稽核表失败 HTTP ' + getR.status);
+  const gj = await getR.json();
+  if(!gj.sha || !gj.content) throw new Error('仓库稽核表响应缺少内容或 sha');
+  const bstr = atob(String(gj.content).replace(/\s+/g, ''));
+  const u8 = new Uint8Array(bstr.length);
+  for(let i = 0; i < bstr.length; i++) u8[i] = bstr.charCodeAt(i);
+  const oldWb = XLSX.read(u8, { type:'array', cellDates:false });
+
+  let sn = oldWb.SheetNames.indexOf('官代常规') >= 0 ? '官代常规' : '';
+  if(!sn){
+    let bestA = null;
+    for(const nm of oldWb.SheetNames){
+      const a = analyzeWideSheet(oldWb.Sheets[nm], nm);
+      if(a && a.cols.sid >= 0 && a.cols.count >= 2 && (!bestA || a.rows.length > bestA.rows.length)){ bestA = a; sn = nm; }
+    }
+  }
+  if(!sn) throw new Error('稽核仓库表里找不到宽表格式的工作表（如「官代常规」）');
+
+  const aOld = analyzeWideSheet(oldWb.Sheets[sn], sn);
+  const hdr = aOld.headers || [];
+  const findH = cands => hdr.findIndex(h => cands.indexOf(normHdr(h)) >= 0);
+  const cSg   = findH(['商管', '商管姓名']);
+  const cCity = findH(['物理城市', '城市']);
+  const cSid  = aOld.cols.sid >= 0 ? aOld.cols.sid : findH(['商家id']);
+  const cName = findH(['商家名称', '店名', '门店名称']);
+  const cProd = findH(['产品名称', '商品名称']);
+  const cEff  = findH(['合同生效日期', '合同生效日']);
+  const cFirst = findH(['首拜']);
+  if(cSg < 0 || cCity < 0 || cSid < 0 || cName < 0 || cProd < 0 || cEff < 0){
+    throw new Error('稽核表缺少必需表头（商管/物理城市/商家id/商家名称/产品名称/合同生效日期）');
+  }
+
+  // 2. 提取旧稽核表里每个商家的项目评分（兼容旧表错位列），用于保留已稽核结果
+  const oldBySid = new Map();
+  for(let i = aOld.headerRow + 1; i < aOld.rows.length; i++){
+    const row = aOld.rows[i] || [];
+    const sid = cleanId(row[cSid]);
+    if(!sid || !isStoreId(sid)) continue;
+    let rec = oldBySid.get(sid);
+    if(!rec){ rec = { vals:{}, first:'' }; oldBySid.set(sid, rec); }
+    const m = wideRowMap(row, aOld.cols.proj, cSid);
+    const srcCols = m || aOld.cols.proj;
+    PROJ.forEach(p => {
+      const ci = srcCols[p.key];
+      if(ci == null || ci < 0) return;
+      const v = row[ci];
+      if(v === null || v === undefined || String(v).trim() === '') return;
+      if(wideStrictBin(v) || isYNCell(v)) rec.vals[p.key] = (typeof v === 'number' ? v : String(v).trim());
+    });
+    if(cFirst >= 0){
+      const fv = row[cFirst];
+      if(fv !== null && fv !== undefined && String(fv).trim() !== '' && wideStrictBin(fv)) rec.first = fv;
+    }
+  }
+
+  // 3. 按当前新签表生成新行（排除官代无忧续约与忽略类），只填 6 个基础字段，其余稽核列空白/保留旧值
+  const sgIdx = (S.headers || []).findIndex(h => normHdr(h) === '商管');
+  const W = Math.max(hdr.length, 28);
+  const headerOut = [];
+  for(let c = 0; c < W; c++) headerOut.push(hdr[c] != null ? hdr[c] : '');
+  const aoa = [headerOut];
+  const seenSid = new Set();
+  let keptSids = 0, regularCnt = 0, subsidyCnt = 0;
+
+  for(const st of S.stores){
+    if(st.cat === 'wuyou' || st.cat === 'ignore') continue;
+    if(seenSid.has(st.sid)) continue;
+    seenSid.add(st.sid);
+    if(st.cat === 'regular') regularCnt++;
+    if(st.cat === 'subsidy') subsidyCnt++;
+
+    const rawRow = signRawRowOfStore(st);
+    const sgVal = st.sg || (rawRow && sgIdx >= 0 ? txt(cellAt(rawRow, sgIdx)) : '');
+    const prodVal = st.prod || (rawRow && S.typeCol >= 0 ? txt(cellAt(rawRow, S.typeCol)) : '') || (st.tv && st.tv !== '（空）' ? st.tv : '');
+
+    const r = new Array(W).fill(null);
+    r[cSg] = sgVal || null;
+    r[cCity] = st.city && st.city !== '—' ? st.city : (st.city || null);
+    r[cSid] = String(st.sid);
+    r[cName] = st.name || null;
+    r[cProd] = prodVal || null;
+    r[cEff] = st.effISO || (st.effRaw ? st.effRaw : null);
+
+    const om = oldBySid.get(st.sid);
+    if(om){
+      keptSids++;
+      PROJ.forEach(p => {
+        const ci = aOld.cols.proj[p.key];
+        if(ci != null && om.vals[p.key] !== undefined) r[ci] = om.vals[p.key];
+      });
+      if(cFirst >= 0 && om.first !== '') r[cFirst] = om.first;
+    }
+    aoa.push(r);
+  }
+
+  const newWb = XLSX.read(u8, { type:'array', cellDates:false });
+  newWb.Sheets[sn] = XLSX.utils.aoa_to_sheet(aoa);
+
+  let dispName = (S.audit && S.audit.file) ? S.audit.file : '餐掌柜-自检模版及合格率计算逻辑.xlsx';
+  try{
+    const mr = await fetch(GH_API + '/repos/' + GH_REPO + '/contents/' + AUDIT_META + '?ref=' + GH_BRANCH, { headers:auth, cache:'no-store' });
+    if(mr.ok){
+      const mj = await mr.json();
+      if(mj && mj.content){
+        const mtxt = decodeURIComponent(escape(atob(String(mj.content).replace(/\s+/g, ''))));
+        const mp = JSON.parse(mtxt);
+        if(mp && mp.filename) dispName = String(mp.filename);
+      }
+    }
+  }catch(me){}
+
+  const bytes = XLSX.write(newWb, { bookType:'xlsx', type:'array' });
+  const chkWb = XLSX.read(bytes, { type:'array', cellDates:false });
+  const chkA = analyzeWideSheet(chkWb.Sheets[sn], sn);
+  if(!chkA || chkA.cols.sid < 0 || chkA.cols.count < 2) throw new Error('生成后的稽核表自检未通过，已取消写回');
+
+  // 4. 写回 GitHub 仓库
+  const b64 = bufToBase64(bytes);
+  const putBody = { message:'按新签表自动同步生成稽核基础行（' + aoa.length - 1 + ' 行）', content:b64, sha:gj.sha, branch:GH_BRANCH };
+  const putR = await fetch(GH_API + '/repos/' + GH_REPO + '/contents/' + DEFAULT_AUDIT_FILE, {
+    method:'PUT', headers:Object.assign({ 'content-type':'application/json' }, auth), body:JSON.stringify(putBody)
+  });
+  let pj = null; try{ pj = await putR.json(); }catch(e){}
+  if(!putR.ok){
+    const msg = (pj && pj.message) ? pj.message : ('HTTP ' + putR.status);
+    if(putR.status === 401 || putR.status === 403) { try{ localStorage.removeItem(PAT_LS); }catch(e2){} }
+    throw new Error('写回稽核仓库表失败：' + msg);
+  }
+  try{
+    const metaBody = JSON.stringify({ filename:dispName, size:bytes.byteLength, uploadedAt:new Date().toISOString() });
+    const metaB64 = btoa(unescape(encodeURIComponent(metaBody)));
+    const gm = await fetch(GH_API + '/repos/' + GH_REPO + '/contents/' + AUDIT_META + '?ref=' + GH_BRANCH, { headers:auth, cache:'no-store' });
+    let msha = '';
+    if(gm.ok){ const mj = await gm.json(); msha = mj.sha || ''; }
+    const mput = { message:'更新全站稽核表信息（自动同步）', content:metaB64, branch:GH_BRANCH };
+    if(msha) mput.sha = msha;
+    await fetch(GH_API + '/repos/' + GH_REPO + '/contents/' + AUDIT_META, { method:'PUT', headers:Object.assign({ 'content-type':'application/json' }, auth), body:JSON.stringify(mput) });
+  }catch(me){}
+
+  // 5. 本机立即应用
+  const fObj = new File([bytes], dispName, { type:XLSX_MIME });
+  await handleAuditFile(fObj, { origin:'shared', auditTag:'', silent:true });
+  S.auditOrigin = 'shared'; S.auditTag = '';
+  save();
+  OE.auditRepoCache = { buf:bytes, name:dispName, at:Date.now() };
+  return { rowCount:aoa.length - 1, keptSids, regularCnt, subsidyCnt, sheet:sn };
+}
+async function oeRunManualAuditSync(){
+  if(!getPat()){ oeAskPatForEditor(); return; }
+  try{
+    toast('正在拉取稽核仓库表并自动填充…');
+    const r = await autoGenerateAuditFromSign({});
+    toast('稽核仓库表已更新：官代常规表 ' + r.rowCount + ' 行（保留原稽核结果 ' + r.keptSids + ' 家），全站刷新可见');
+  }catch(e){
+    console.warn(e);
+    showModal('按新签表生成稽核行失败', '<div class="alert">' + esc(e && e.message ? e.message : e) + '</div><p class="note">本机新签表和现有稽核数据未受影响，可稍后重试。</p>');
+  }
+}
+
 function getPat(){
   let t = '';
   try{ t = localStorage.getItem(PAT_LS) || ''; }catch(e){}
@@ -2656,7 +2833,14 @@ async function publishSharedInner(){
     S.defaultTag = '';
     save();
     closeModal();
-    toast('已提交到网站仓库，约 1 分钟后所有人打开都是这张表');
+    try{
+      toast('新签表已提交，正在自动同步生成稽核仓库表…');
+      const ar = await autoGenerateAuditFromSign({ quiet:true });
+      toast('已完成：新签表发布 + 稽核表自动生成 ' + ar.rowCount + ' 行基础信息（保留原稽核结果 ' + ar.keptSids + ' 家）');
+    }catch(ae){
+      console.warn('新签表已发布，稽核表自动同步失败', ae);
+      toast('新签表已发布，但稽核表自动同步失败：' + (ae && ae.message ? ae.message : ae));
+    }
   }catch(e){
     if(btn){ btn.disabled = false; btn.textContent = oldTxt; }
     const msg = String(e && e.message ? e.message : '网络错误');
@@ -3237,6 +3421,7 @@ async function oeSaveToRepoInner(){
   const btn = $('#oeSaveRepoBtn');
   OE.saving = true; btn.disabled = true;
   const oldTxt = btn.textContent;
+  let autoAuditNote = '';
   try{
     btn.textContent = '正在打包 Excel…';
     await new Promise(r => setTimeout(r, 30));
@@ -3307,11 +3492,21 @@ async function oeSaveToRepoInner(){
       S.dataOrigin = 'shared';
     }
     save();
+    if(OE.kind !== 'audit' && (!document.getElementById('oeAutoAuditChk') || document.getElementById('oeAutoAuditChk').checked)){
+      try{
+        btn.textContent = '正在同步生成稽核表…';
+        const ar = await autoGenerateAuditFromSign({ quiet:true });
+        autoAuditNote = '；稽核表已自动填充 ' + ar.rowCount + ' 行（保留原稽核 ' + ar.keptSids + ' 家）';
+      }catch(ae){
+        console.warn('新签表已保存，稽核自动同步失败', ae);
+        autoAuditNote = '（注意：新签表已保存成功，但稽核表自动同步失败：' + (ae && ae.message ? ae.message : ae) + '）';
+      }
+    }
     oeMarkCleanAfterWrite();
     OE.fromLocal = false;
     oeSetInfo();
     btn.textContent = '✓ 已保存到仓库';
-    toast('已保存到仓库' + (OE.kind === 'audit' ? '稽核表' : '') + '！所有人刷新网站（约1分钟内生效）都会看到新表');
+    toast('已保存到仓库' + (OE.kind === 'audit' ? '稽核表' : '') + '！所有人刷新网站（约1分钟内生效）都会看到新表' + autoAuditNote);
     setTimeout(() => { btn.textContent = oldTxt; }, 4000);
   }catch(e){
     btn.textContent = oldTxt;
@@ -3343,6 +3538,12 @@ function oeDownloadCopy(){
 function oeBindEvents(){
 $('#btnOnlineEdit').addEventListener('click', () => openOnlineEditor('sign'));
 $('#btnOnlineAuditEdit').addEventListener('click', () => openOnlineEditor('audit'));
+$('#btnSyncAuditGen').addEventListener('click', () => {
+  requireOpPwd(() => {
+    if(!confirm('按当前新签表重新生成稽核表基础行（写入「官代常规」表，不含官代无忧续约）？\n\n只填：商管、物理城市、商家id、商家名称、产品名称、合同生效日期；已存在商家ID的稽核结果会保留。保存后全站同步更新。')) return;
+    oeRunManualAuditSync();
+  }, '按新签表生成稽核行');
+});
 $('#oeKindSign').addEventListener('click', () => oeSwitchKind('sign'));
 $('#oeKindAudit').addEventListener('click', () => oeSwitchKind('audit'));
 $('#oeCloseBtn').addEventListener('click', closeOnlineEditor);
@@ -3502,6 +3703,7 @@ document.addEventListener('DOMContentLoaded', init);
     <button class="oe-btn" id="oeReloadRepoBtn" title="放弃当前未保存的修改，重新拉取仓库里的最新表">↻ 重拉仓库表</button>
     <button class="oe-btn" id="oeUploadBtn">↑ 上传新表到编辑器</button>
     <button class="oe-btn" id="oeDownloadBtn">⬇ 下载 Excel 副本</button>
+    <label style="font-size:12px;color:#333;display:inline-flex;align-items:center;gap:4px;margin-right:2px" title="每次保存新签表到仓库后，自动生成稽核表行并写回稽核仓库表"><input type="checkbox" id="oeAutoAuditChk" checked> 同步生成稽核表</label>
     <button class="oe-btn primary" id="oeSaveRepoBtn">💾 保存到仓库（所有人可见）</button>
     <button class="oe-btn dark" id="oeCloseBtn">✕ 关闭</button>
     <input type="file" id="oeFileInput" accept=".xlsx,.xls,.csv" hidden>
