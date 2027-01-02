@@ -2715,7 +2715,7 @@ function requireOpPwd(onOk, actionLabel){
 const OE = {
   open: false, wb: null, fileName: '', fromLocal: false, sheet: '', sourceSheet: '',
   grids: {}, orig: {}, maxC: {}, structural: {}, touched: {},
-  page: 0, pageSize: 200, search: '', sel: null, dirty: false, saving: false
+  page: 0, pageSize: 200, search: '', sel: null, dirty: false, saving: false, repoCache: null
 };
 
 function oeColLetter(c){
@@ -3030,7 +3030,17 @@ async function openOnlineEditor(){
   document.body.style.overflow = 'hidden';
   oeRefreshLockUI();
   oeRefreshDirtyUI();
-  await oeLoadRepoWb();
+  if(OE.repoCache && !OE.fromLocal){ oeUseRepoBuffer(OE.repoCache.buf, OE.repoCache.name, OE.repoCache.at); return; }
+  await oeLoadRepoWb(true);
+}
+function oeUseRepoBuffer(buf, name, at){
+  const wb = XLSX.read(buf, { type:'array', cellDates:false });
+  oeSetWorkbook(wb, name, false, '');
+  if(at){
+    const d = new Date(at);
+    const hm = String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0');
+    $('#oeFileInfo').title = '仓库表拉取于 ' + hm + '；点右上角「↻ 重拉仓库表」可强制获取最新仓库版本';
+  }
 }
 function closeOnlineEditor(){
   if(OE.dirty && !confirm('还有未保存到仓库的修改，关闭后这些修改会丢失（不会发布到网站）。确定关闭？')) return;
@@ -3038,8 +3048,8 @@ function closeOnlineEditor(){
   OE.open = false; OE.sel = null;
   document.body.style.overflow = '';
 }
-async function oeLoadRepoWb(){
-  $('#oeFileInfo').textContent = '正在从仓库拉取全站表…';
+async function oeLoadRepoWb(force){
+  $('#oeFileInfo').textContent = '正在从仓库拉取全站表（2.3MB，首次慢网络约20-30秒）…';
   try{
     let tag = String(Date.now());
     let disp = (S.sign && S.sign.file) || DEFAULT_SIGN_DISPLAY_NAME;
@@ -3050,8 +3060,8 @@ async function oeLoadRepoWb(){
     const resp = await fetch(DEFAULT_SIGN_FILE + '?v=' + tag, { cache:'no-store' });
     if(!resp.ok) throw new Error('HTTP ' + resp.status);
     const buf = await resp.arrayBuffer();
-    const wb = XLSX.read(buf, { type:'array', cellDates:false });
-    oeSetWorkbook(wb, disp, false, '');
+    OE.repoCache = { buf:buf, name:disp, at:Date.now() };
+    oeUseRepoBuffer(buf, disp, Date.now());
   }catch(e){
     $('#oeFileInfo').textContent = '拉取仓库表失败：' + (e && e.message ? e.message : e);
     toast('拉取仓库表失败，请检查网络或改用「上传新表到编辑器」');
@@ -3152,6 +3162,7 @@ async function oeSaveToRepoInner(){
       throw new Error(msg);
     }
     const saveName = OE.fileName || DEFAULT_SIGN_DISPLAY_NAME;
+    OE.repoCache = { buf:bytes, name:saveName, at:Date.now() };
     try{
       const metaBody = JSON.stringify({ filename:saveName, size:bytes.byteLength || bytes.length, uploadedAt:new Date().toISOString() });
       const metaB64 = btoa(unescape(encodeURIComponent(metaBody)));
@@ -3206,7 +3217,8 @@ $('#btnOnlineEdit').addEventListener('click', () => openOnlineEditor());
 $('#oeCloseBtn').addEventListener('click', closeOnlineEditor);
 $('#oeReloadRepoBtn').addEventListener('click', () => {
   if(OE.dirty && !confirm('当前有未保存的修改，重新拉取仓库表会丢弃这些未保存修改。继续？')) return;
-  oeLoadRepoWb();
+  OE.repoCache = null;
+  oeLoadRepoWb(true);
 });
 $('#oeLockBadgeBtn').addEventListener('click', () => {
   if(isOpUnlocked()){ lockOpPwd(); oeRefreshLockUI(); }
