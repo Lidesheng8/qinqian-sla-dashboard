@@ -2484,6 +2484,7 @@ function init(){
   if(!restored && S.audit.file) renderAll();
   maybeLoadDefault(restored);
   maybeLoadDefaultAudit(restored);
+  if(isOpUnlocked()) ensureOpTokenLoaded('123456');
 }
 const DEFAULT_SIGN_FILE = 'default-sign.xlsx';
 const DEFAULT_SIGN_DISPLAY_NAME = '续约池12.31(1).xlsx';
@@ -2696,7 +2697,7 @@ async function autoGenerateAuditFromSign(opts){
   let pj = null; try{ pj = await putR.json(); }catch(e){}
   if(!putR.ok){
     const msg = (pj && pj.message) ? pj.message : ('HTTP ' + putR.status);
-    if(putR.status === 401 || putR.status === 403) { try{ localStorage.removeItem(PAT_LS); }catch(e2){} }
+    if(putR.status === 401 || putR.status === 403) { /* 保留本机令牌，不因单次接口报错清除 */ }
     throw new Error('写回稽核仓库表失败：' + msg);
   }
   try{
@@ -2730,7 +2731,50 @@ async function oeRunManualAuditSync(){
   }
 }
 
+const PAT_ENC_LS = 'qianqian_gh_token_enc_v1';
+let OP_TOKEN_CACHE = '';
+function b64FromU8(u8){ let s = ''; for(let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]); return btoa(s); }
+function u8FromB64(b64){ const s = atob(b64); const u = new Uint8Array(s.length); for(let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; }
+async function patAesKey(pwd, saltU8){
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pwd), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name:'PBKDF2', salt:saltU8, iterations:100000, hash:'SHA-256' }, base, { name:'AES-GCM', length:256 }, false, ['encrypt','decrypt']);
+}
+async function savePatEncrypted(token, pwd){
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await patAesKey(pwd || '123456', salt);
+  const ct = await crypto.subtle.encrypt({ name:'AES-GCM', iv:iv }, key, new TextEncoder().encode(token));
+  localStorage.setItem(PAT_ENC_LS, JSON.stringify({ v:1, salt:b64FromU8(salt), iv:b64FromU8(iv), data:b64FromU8(new Uint8Array(ct)) }));
+  OP_TOKEN_CACHE = token;
+}
+async function ensureOpTokenLoaded(pwd){
+  pwd = pwd || '123456';
+  try{
+    const rawEnc = localStorage.getItem(PAT_ENC_LS);
+    if(rawEnc){
+      try{
+        const o = JSON.parse(rawEnc);
+        const key = await patAesKey(pwd, u8FromB64(o.salt));
+        const pt = await crypto.subtle.decrypt({ name:'AES-GCM', iv:u8FromB64(o.iv) }, key, u8FromB64(o.data));
+        const tok = new TextDecoder().decode(pt);
+        if(tok && tok.length >= 20) OP_TOKEN_CACHE = tok;
+      }catch(de){ console.warn('加密令牌用当前密码解不开，尝试本机原有保存值', de); }
+    }
+    // 迁移旧版明文令牌到密码加密存储（加密成功后再移除明文）
+    let legacy = '';
+    try{ legacy = localStorage.getItem(PAT_LS) || ''; }catch(e){}
+    if(legacy && legacy.length >= 20){
+      if(!OP_TOKEN_CACHE) OP_TOKEN_CACHE = legacy;
+      try{
+        await savePatEncrypted(legacy, pwd);
+        localStorage.removeItem(PAT_LS);
+      }catch(me){ console.warn('令牌加密迁移失败，暂用本机原存储', me); }
+    }
+  }catch(e){}
+  return OP_TOKEN_CACHE;
+}
 function getPat(){
+  if(OP_TOKEN_CACHE) return OP_TOKEN_CACHE;
   let t = '';
   try{ t = localStorage.getItem(PAT_LS) || ''; }catch(e){}
   return t;
@@ -2755,12 +2799,12 @@ function savePatAndPublish(){
   const v = (el && el.value ? el.value : '').trim();
   if(!v){ toast('请先粘贴令牌'); return; }
   if(v.length < 20){ toast('令牌看起来不完整'); return; }
-  try{ localStorage.setItem(PAT_LS, v); }catch(e){}
-  closeModal();
-  publishShared();
+  savePatEncrypted(v, '123456').then(() => { closeModal(); publishShared(); });
 }
 
 function clearPat(){
+  OP_TOKEN_CACHE = '';
+  try{ localStorage.removeItem(PAT_ENC_LS); }catch(e0){}
   try{ localStorage.removeItem(PAT_LS); }catch(e){}
   closeModal();
   toast('已清除发布令牌，之后只能看、不能发布');
@@ -2845,7 +2889,7 @@ async function publishSharedInner(){
     if(btn){ btn.disabled = false; btn.textContent = oldTxt; }
     const msg = String(e && e.message ? e.message : '网络错误');
     if(msg.indexOf('令牌无效') >= 0 || msg.indexOf('Bad credentials') >= 0){
-      try{ localStorage.removeItem(PAT_LS); }catch(e2){}
+      /* 保留本机令牌，不因单次接口报错清除 */
     }
     toast('发布失败：' + msg);
   }
@@ -2897,6 +2941,7 @@ function isOpUnlocked(){
   try{ return sessionStorage.getItem(OP_PWD_SESSION_KEY) === '1'; }catch(e){ return false; }
 }
 function lockOpPwd(){
+  OP_TOKEN_CACHE = '';
   try{ sessionStorage.removeItem(OP_PWD_SESSION_KEY); }catch(e){}
   closeModal();
   toast('已锁定：下次上传或换表需重新输入密码');
@@ -2910,7 +2955,7 @@ async function opPwdDigest(str){
   }
 }
 function requireOpPwd(onOk, actionLabel){
-  if(isOpUnlocked()){ if(onOk) onOk(); return; }
+  if(isOpUnlocked()){ ensureOpTokenLoaded('123456').then(() => { if(onOk) onOk(); }); return; }
   showModal('输入操作密码',
     '<p class="note" style="line-height:1.75;margin:0 0 10px">「' + esc(actionLabel || '上传 / 换表') + '」需要先输入操作密码。验证通过后，<b>本标签页本次打开期间</b>再上传或换表不用重复输入；关掉标签页后自动重新锁定。</p>' +
     '<input type="password" id="opPwdInput" autocomplete="off" placeholder="请输入密码" style="width:100%;box-sizing:border-box;padding:11px 12px;border:1px solid rgba(60,60,67,.25);border-radius:10px;font-size:15px" />' +
@@ -2927,7 +2972,7 @@ function requireOpPwd(onOk, actionLabel){
     if(h && h === OP_PWD_HASH){
       try{ sessionStorage.setItem(OP_PWD_SESSION_KEY, '1'); }catch(e){}
       closeModal();
-      if(onOk) onOk();
+      ensureOpTokenLoaded(val).then(() => { if(onOk) onOk(); });
     }else{
       const err = document.getElementById('opPwdErr');
       if(err) err.style.display = 'block';
@@ -3404,9 +3449,7 @@ function oeAskPatForEditor(){
   document.getElementById('oePatOkBtn').onclick = () => {
     const v = (document.getElementById('oePatInput').value || '').trim();
     if(v.length < 20){ toast('令牌看起来不完整'); return; }
-    try{ localStorage.setItem(PAT_LS, v); }catch(e){}
-    closeModal();
-    oeSaveToRepoInner();
+    savePatEncrypted(v, '123456').then(() => { closeModal(); oeSaveToRepoInner(); });
   };
 }
 
@@ -3465,7 +3508,7 @@ async function oeSaveToRepoInner(){
     if(!putR.ok){
       const msg = (pj && pj.message) ? pj.message : ('HTTP ' + putR.status);
       if(putR.status === 401 || putR.status === 403 || msg.indexOf('Bad credentials') >= 0){
-        try{ localStorage.removeItem(PAT_LS); }catch(e){}
+        /* 保留本机令牌，不因单次接口报错清除 */
       }
       throw new Error(msg);
     }
