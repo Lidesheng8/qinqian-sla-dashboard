@@ -443,7 +443,7 @@ td.nm small{color:var(--muted);font-size:10.5px}
 <div class="tabs" id="tabs">
   <button class="tab on" data-tab="subsidy" id="tabSubsidy"><span>补贴专项</span><span class="cnt">0</span></button>
   <button class="tab" data-tab="regular" id="tabRegular"><span>官代常规</span><span class="cnt">0</span></button>
-  <button class="tab" data-tab="wuyou" id="tabWuyou" title="官代无忧续约专享：不做 SLA 项目，只统计家数对数"><span>官代无忧续约</span><span class="cnt">0</span></button>
+  <button class="tab" data-tab="wuyou" id="tabWuyou" title="官代无忧续约专享：独立标签，与 SLA 一样的时间与项目筛选，方便核对总数（不计入官代常规/补贴专项统计）"><span>官代无忧续约</span><span class="cnt">0</span></button>
 </div>
 
 <div id="empty" class="empty">
@@ -1482,7 +1482,31 @@ function showAuditSummary(){
 }
 
 /* ---------- 聚合计算 ---------- */
-function itemsOf(cat){ return S.items.filter(it => it.cat === cat); }
+function itemsOf(cat){
+  if(cat === 'wuyou') return wuyouItems();
+  return S.items.filter(it => it.cat === cat);
+}
+/* 官代无忧续约专享：按与 SLA 完全一致的规则（合同生效日 + 各项目偏移天数）计算到期日，
+   仅供本标签内做时间 / 项目筛选与总数核对，不写入 S.items、不计入 SLA 稽核合格率 */
+function wuyouItems(){
+  const out = [];
+  for(const st of S.stores){
+    if(st.cat !== 'wuyou') continue;
+    const base = st.baseISO || baseOf(st.effISO, st.signISO);
+    if(!base) continue;
+    for(const p of PROJ){
+      const off = offsetOf(p);
+      out.push({
+        key: st.key + '|' + p.key, skey: st.key, sid: st.sid, name: st.name, city: st.city,
+        op: st.op, cat: st.cat, tv: st.tv, contract: st.contract, effISO: st.effISO,
+        signISO: st.signISO, baseISO: base, rowNum: st.rowNum,
+        pkey: p.key, no: p.no, short: p.short, pname: p.name, offset: off,
+        due: addDays(base, off)
+      });
+    }
+  }
+  return out;
+}
 function itemsInRange(items, from, to){ return items.filter(it => it.due >= from && it.due <= to); }
 function countStores(items){ return new Set(items.map(it => it.skey)).size; }
 function auditStat(items){
@@ -1505,12 +1529,6 @@ function catCounts(){
 
 /* ---------- 导出 ---------- */
 function exportAOA(){
-  if(S.tab === 'wuyou'){
-    const list = filteredWuyouStores();
-    const rows = [['商家ID','店名','商品名称','城市','运营','合同生效日','合同状态']];
-    list.forEach(s => rows.push([s.sid, s.name, s.tv, s.city, s.op, s.effISO || '', s.contract || '']));
-    return { rows, meta:{ tab:CAT.wuyou + '_仅对数' } };
-  }
   const { from, to } = effectiveRange();
   const cur = filteredRows(from, to);
   const full = storeItemsMap();
@@ -1540,7 +1558,6 @@ function downloadBlob(blob, filename){
 }
 function baseName(){
   const m = exportAOA().meta;
-  if(S.tab === 'wuyou') return '官代无忧续约专享_仅对数_' + filteredWuyouStores().length + '家';
   return '亲签SLA_' + m.tab + '_' + m.view + '_' + m.from + '_' + m.to + (F.focusProj ? '_' + F.focusProj.toUpperCase() : '');
 }
 function exportXlsx(){
@@ -1599,29 +1616,6 @@ function renderTabs(){
 
 /* ---------- 渲染：概览 ---------- */
 function renderOverview(){
-  if(S.tab === 'wuyou'){
-    const all = wuyouStoresAll();
-    const filt = filteredWuyouStores();
-    const opsSet = new Set(filt.map(s => s.op));
-    const unassigned = filt.filter(s => s.op === '未分配').length;
-    $('#overview').innerHTML =
-      '<div class="ovcard static" style="cursor:default">' +
-        '<div class="hd"><span class="t">官代无忧续约专享</span><span class="range">不参与 SLA 项目</span></div>' +
-        '<div class="body"><div class="kpi"><span class="big">' + all.length + '</span><span class="unit">家门店</span></div></div>' +
-        '<div class="meta">只做家数对数，不计入「需要做 / 已稽核」项目</div>' +
-      '</div>' +
-      '<div class="ovcard static" style="cursor:default">' +
-        '<div class="hd"><span class="t">当前筛选后</span><span class="range">受下方筛选影响</span></div>' +
-        '<div class="body"><div class="kpi"><span class="big">' + filt.length + '</span><span class="unit">家门店</span></div></div>' +
-        '<div class="meta">导出 Excel 可导出这 ' + filt.length + ' 家用于核对</div>' +
-      '</div>' +
-      '<div class="ovcard static" style="cursor:default">' +
-        '<div class="hd"><span class="t">涉及运营</span><span class="range">按筛选结果</span></div>' +
-        '<div class="body"><div class="kpi"><span class="big">' + opsSet.size + '</span><span class="unit">位运营</span></div></div>' +
-        '<div class="meta">其中「未分配」运营 ' + unassigned + ' 家（看下方家数对数卡明细）</div>' +
-      '</div>';
-    return;
-  }
   const items = itemsOf(S.tab);
   const cards = ['month','week','today'].map(v => {
     const r = rangeOf(v);
@@ -1638,26 +1632,11 @@ function renderOverview(){
       '<span class="tick">● 当前视图</span></div>';
   }).join('');
   $('#overview').innerHTML = cards;
-  $('#projRuleNote').textContent = '①+' + offsetOf(PROJ[0]) + '天 · ②+4天 · ③+6天 · ④+7天 · ⑤+' + offsetOf(PROJ[4]) + '天（基准：' + '合同生效日' + '，按自然日）';
+  $('#projRuleNote').textContent = '①+' + offsetOf(PROJ[0]) + '天 · ②+4天 · ③+6天 · ④+7天 · ⑤+' + offsetOf(PROJ[4]) + '天（基准：' + '合同生效日' + '，按自然日）' + (S.tab === 'wuyou' ? ' · 官代无忧续约在此独立核对时间与项目总数，不计入官代常规/补贴专项 SLA 统计' : '');
 }
 
 /* ---------- 渲染：筛选条 ---------- */
 function renderFilters(){
-  if(S.tab === 'wuyou'){
-    const ws = wuyouStoresAll();
-    const wops = Array.from(new Set(ws.map(s => s.op))).sort((a,b) => a.localeCompare(b,'zh'));
-    const wcities = Array.from(new Set(ws.map(s => s.city))).sort((a,b) => a.localeCompare(b,'zh'));
-    const fOp0 = $('#fOp'), fCity0 = $('#fCity');
-    const opv0 = fOp0.value, cityv0 = fCity0.value;
-    fOp0.innerHTML = '<option value="">全部运营</option>' + wops.map(o => '<option value="' + esc(o) + '">' + esc(o) + '</option>').join('');
-    fCity0.innerHTML = '<option value="">全部城市</option>' + wcities.map(o => '<option value="' + esc(o) + '">' + esc(o) + '</option>').join('');
-    if(F.op && wops.includes(opv0)) fOp0.value = opv0; else F.op = '';
-    if(F.city && wcities.includes(cityv0)) fCity0.value = cityv0; else F.city = '';
-    $('#fProj').innerHTML = '<option value="">本类不做项目</option>';
-    $('#fProj').value = '';
-    $('#fProj').disabled = true;
-    return;
-  }
   $('#fProj').disabled = false;
   const items = itemsOf(S.tab);
   const ops = Array.from(new Set(items.map(i => i.op))).sort((a,b) => a.localeCompare(b,'zh'));
@@ -1737,7 +1716,7 @@ function setFocusProj(pk, toggle){
 }
 function renderProjFocusBar(){
   const sec = $('#projFocusSec'); if(!sec) return;
-  sec.style.display = S.tab === 'wuyou' ? 'none' : '';
+  sec.style.display = '';
   const { from, to } = effectiveRange();
   const base = itemsInRange(itemsOf(S.tab), from, to).filter(matchNonProjFilters);
   ['p2','p3','p4'].forEach(pk => {
@@ -1746,7 +1725,7 @@ function renderProjFocusBar(){
     const done = list.filter(it => itemStatus(it) !== 'pending').length;
     const numEl = $('#pfNum-' + pk), metaEl = $('#pfMeta-' + pk);
     if(numEl) numEl.textContent = n;
-    if(metaEl) metaEl.textContent = '已稽核 ' + done + ' / ' + list.length + ' 项';
+    if(metaEl) metaEl.textContent = S.tab === 'wuyou' ? ('项目数 ' + list.length + ' 项 · 共 ' + n + ' 家') : ('已稽核 ' + done + ' / ' + list.length + ' 项');
     const card = sec.querySelector('.pfcard[data-pk="' + pk + '"]');
     if(card){
       card.classList.toggle('on', F.focusProj === pk);
@@ -1885,7 +1864,6 @@ function renderWuyouTable(){
 
 function renderTable(){
   renderProjFocusBar();
-  if(S.tab === 'wuyou'){ renderWuyouTable(); return; }
   if(isFocusMode()){ renderFocusTable(F.focusProj); return; }
   const { from, to } = effectiveRange();
   const { rows } = filteredRows(from, to);
@@ -1943,7 +1921,7 @@ function renderTable(){
       '<td class="c"><button class="toolbtn" data-open="' + esc(r.skey) + '">明细</button></td></tr>';
   }).join('');
   $('#selCount').textContent = SEL.size;
-  $('#filterSummary').textContent = '筛选后 ' + rows.length + ' 家门店 · ' + (function(){ const { list } = filteredRows(from, to); return list.length; })() + ' 个项目' + '（' + from.slice(5) + '~' + to.slice(5) + '）';
+  $('#filterSummary').textContent = (S.tab === 'wuyou' ? '官代无忧续约：' : '') + '筛选后 ' + rows.length + ' 家门店 · ' + (function(){ const { list } = filteredRows(from, to); return list.length; })() + ' 个项目' + '（' + from.slice(5) + '~' + to.slice(5) + '）';
   $('#batchbar').hidden = SEL.size === 0;
   const ckAll = $('#ckAll');
   if(ckAll) ckAll.checked = rows.length > 0 && rows.every(r => SEL.has(r.skey));
@@ -2216,7 +2194,7 @@ function renderStore(skey){
   const s = S.stores.find(x => x.key === skey);
   if(!s){ $('#storeBody').innerHTML = '<div class="alert">没有找到这家门店，可能数据已被重新上传。</div>'; return; }
   const per = {};
-  S.items.forEach(it => { if(it.skey === skey) per[it.pkey] = it; });
+  itemsOf(s.cat).forEach(it => { if(it.skey === skey) per[it.pkey] = it; });
   $('#storeBody').innerHTML =
     '<div class="storehd"><div class="nm">' + esc(s.name) + '</div><div class="meta">' +
       '<span>商家ID <b>' + esc(s.sid) + '</b></span><span>城市 <b>' + esc(s.city) + '</b></span>' +
@@ -2316,7 +2294,7 @@ function bindEvents(){
   });
   $('#fOp').onchange = e => { F.op = e.target.value; renderTable(); };
   $('#fCity').onchange = e => { F.city = e.target.value; renderTable(); };
-  $('#fProj').onchange = e => { const v = e.target.value; setFocusProj((v === 'p2' || v === 'p3' || v === 'p4') ? v : '', false); };
+  $('#fProj').onchange = e => { const v = e.target.value; F.proj = v || ''; F.focusProj = (v === 'p2' || v === 'p3' || v === 'p4') ? v : ''; syncPjChecks(); renderAll(); };
   $('#fFrom').onchange = e => { F.from = e.target.value; renderTable(); };
   $('#fTo').onchange = e => { F.to = e.target.value; renderTable(); };
   let kwT = null;
