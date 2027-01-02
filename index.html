@@ -435,6 +435,7 @@ td.nm small{color:var(--muted);font-size:10.5px}
 <div class="tabs" id="tabs">
   <button class="tab on" data-tab="subsidy" id="tabSubsidy"><span>补贴专项</span><span class="cnt">0</span></button>
   <button class="tab" data-tab="regular" id="tabRegular"><span>官代常规</span><span class="cnt">0</span></button>
+  <button class="tab" data-tab="wuyou" id="tabWuyou" title="官代无忧续约专享：不做 SLA 项目，只统计家数对数"><span>官代无忧续约</span><span class="cnt">0</span></button>
 </div>
 
 <div id="empty" class="empty">
@@ -652,7 +653,7 @@ const PROJ = [
   { key:'p5', no:'⑤', short:'回访', name:'运营回访',       cfgKey:'revisitDays', fixed:null, note:'规则待配置' }
 ];
 
-const CAT = { subsidy:'补贴专项', regular:'官代常规', unmapped:'未映射', ignore:'忽略' };
+const CAT = { subsidy:'补贴专项', regular:'官代常规', wuyou:'官代无忧续约专享', unmapped:'未映射', ignore:'忽略' };
 
 const ROLE_DEFS = [
   { key:'sid',      label:'商家ID',   req:true,  cands:['商家id','商家ID','门店id','门店ID','商铺id','shopid','商家编号','门店编号'] },
@@ -962,6 +963,7 @@ function load(){
   S.colMap = Object.assign({}, DEFAULT_COLMAP, p.colMap || {});
   S.typeCol = (p.typeCol === undefined ? null : p.typeCol);
   S.typeMap = p.typeMap || {};
+  normalizeTypeMapWuyou();
   S.cfg = Object.assign({ confirmDays:1, revisitDays:14 }, p.cfg || {});
   if(S.cfg.baseCol) delete S.cfg.baseCol;
   S.sends = p.sends || {};
@@ -971,7 +973,7 @@ function load(){
   S.auditRows = p.auditRows || [];
   S.anomalies = Object.assign({ sign:[], audit:[] }, p.anomalies || {});
   S.view = p.view === 'month' || p.view === 'today' || p.view === 'week' ? p.view : 'week';
-  S.tab = p.tab === 'regular' ? 'regular' : 'subsidy';
+  S.tab = (p.tab === 'regular' || p.tab === 'wuyou') ? p.tab : 'subsidy';
   S.dataOrigin = p.dataOrigin || 'upload';
   S.defaultTag = p.defaultTag || '';
   if(S.rows.length && S.headers.length) rebuildStores();
@@ -983,16 +985,23 @@ function load(){
 }
 
 /* ---------- 类型归类 ---------- */
+function isWuyouTv(v){ return /官代无忧|无忧续约专享/.test(normStr(v)); }
 function guessCat(v){
   const s = normStr(v);
   if(!s) return 'unmapped';
+  if(isWuyouTv(s)) return 'wuyou';
   if(/补贴|免费|专项|优质|高分|内部项目|扶持|公益|赠/.test(s)) return 'subsidy';
   if(/官代|无忧|抽佣|托管|省心|启航|代运营|签约/.test(s)) return 'regular';
   return 'unmapped';
 }
 function catOf(tv){
-  const m = S.typeMap[tv == null ? '' : String(tv)];
+  const s = String(tv == null ? '' : tv);
+  if(isWuyouTv(s)) return 'wuyou';
+  const m = S.typeMap[s];
   return m || 'unmapped';
+}
+function normalizeTypeMapWuyou(){
+  Object.keys(S.typeMap || {}).forEach(k => { if(isWuyouTv(k)) S.typeMap[k] = 'wuyou'; });
 }
 function cellAt(row, idx){ return (idx === null || idx === undefined || idx < 0) ? null : row[idx]; }
 function txt(v){ return v == null ? '' : String(v).replace(/\s+/g,' ').trim(); }
@@ -1057,6 +1066,7 @@ function baseOf(effISO){ return effISO; }
 function buildItems(){
   const out = [];
   for(const st of S.stores){
+    if(st.cat === 'wuyou' || st.cat === 'ignore') continue;
     const base = st.baseISO || baseOf(st.effISO, st.signISO);
     if(!base) continue;
     for(const p of PROJ){
@@ -1484,6 +1494,12 @@ function catCounts(){
 
 /* ---------- 导出 ---------- */
 function exportAOA(){
+  if(S.tab === 'wuyou'){
+    const list = filteredWuyouStores();
+    const rows = [['商家ID','店名','商品名称','城市','运营','合同生效日','合同状态']];
+    list.forEach(s => rows.push([s.sid, s.name, s.tv, s.city, s.op, s.effISO || '', s.contract || '']));
+    return { rows, meta:{ tab:CAT.wuyou + '_仅对数' } };
+  }
   const { from, to } = effectiveRange();
   const cur = filteredRows(from, to);
   const full = storeItemsMap();
@@ -1513,6 +1529,7 @@ function downloadBlob(blob, filename){
 }
 function baseName(){
   const m = exportAOA().meta;
+  if(S.tab === 'wuyou') return '官代无忧续约专享_仅对数_' + filteredWuyouStores().length + '家';
   return '亲签SLA_' + m.tab + '_' + m.view + '_' + m.from + '_' + m.to + (F.focusProj ? '_' + F.focusProj.toUpperCase() : '');
 }
 function exportXlsx(){
@@ -1561,15 +1578,39 @@ function renderChips(){
 /* ---------- 渲染：Tabs ---------- */
 function renderTabs(){
   const c = catCounts();
-  const sub = $('#tabSubsidy'), reg = $('#tabRegular');
+  const sub = $('#tabSubsidy'), reg = $('#tabRegular'), wy = $('#tabWuyou');
   sub.querySelector('.cnt').textContent = c.subsidy;
   reg.querySelector('.cnt').textContent = c.regular;
+  if(wy){ wy.querySelector('.cnt').textContent = c.wuyou || 0; wy.classList.toggle('on', S.tab === 'wuyou'); }
   sub.classList.toggle('on', S.tab === 'subsidy');
   reg.classList.toggle('on', S.tab === 'regular');
 }
 
 /* ---------- 渲染：概览 ---------- */
 function renderOverview(){
+  if(S.tab === 'wuyou'){
+    const all = wuyouStoresAll();
+    const filt = filteredWuyouStores();
+    const opsSet = new Set(filt.map(s => s.op));
+    const unassigned = filt.filter(s => s.op === '未分配').length;
+    $('#overview').innerHTML =
+      '<div class="ovcard static" style="cursor:default">' +
+        '<div class="hd"><span class="t">官代无忧续约专享</span><span class="range">不参与 SLA 项目</span></div>' +
+        '<div class="body"><div class="kpi"><span class="big">' + all.length + '</span><span class="unit">家门店</span></div></div>' +
+        '<div class="meta">只做家数对数，不计入「需要做 / 已稽核」项目</div>' +
+      '</div>' +
+      '<div class="ovcard static" style="cursor:default">' +
+        '<div class="hd"><span class="t">当前筛选后</span><span class="range">受下方筛选影响</span></div>' +
+        '<div class="body"><div class="kpi"><span class="big">' + filt.length + '</span><span class="unit">家门店</span></div></div>' +
+        '<div class="meta">导出 Excel 可导出这 ' + filt.length + ' 家用于核对</div>' +
+      '</div>' +
+      '<div class="ovcard static" style="cursor:default">' +
+        '<div class="hd"><span class="t">涉及运营</span><span class="range">按筛选结果</span></div>' +
+        '<div class="body"><div class="kpi"><span class="big">' + opsSet.size + '</span><span class="unit">位运营</span></div></div>' +
+        '<div class="meta">其中「未分配」运营 ' + unassigned + ' 家（看下方家数对数卡明细）</div>' +
+      '</div>';
+    return;
+  }
   const items = itemsOf(S.tab);
   const cards = ['month','week','today'].map(v => {
     const r = rangeOf(v);
@@ -1591,6 +1632,22 @@ function renderOverview(){
 
 /* ---------- 渲染：筛选条 ---------- */
 function renderFilters(){
+  if(S.tab === 'wuyou'){
+    const ws = wuyouStoresAll();
+    const wops = Array.from(new Set(ws.map(s => s.op))).sort((a,b) => a.localeCompare(b,'zh'));
+    const wcities = Array.from(new Set(ws.map(s => s.city))).sort((a,b) => a.localeCompare(b,'zh'));
+    const fOp0 = $('#fOp'), fCity0 = $('#fCity');
+    const opv0 = fOp0.value, cityv0 = fCity0.value;
+    fOp0.innerHTML = '<option value="">全部运营</option>' + wops.map(o => '<option value="' + esc(o) + '">' + esc(o) + '</option>').join('');
+    fCity0.innerHTML = '<option value="">全部城市</option>' + wcities.map(o => '<option value="' + esc(o) + '">' + esc(o) + '</option>').join('');
+    if(F.op && wops.includes(opv0)) fOp0.value = opv0; else F.op = '';
+    if(F.city && wcities.includes(cityv0)) fCity0.value = cityv0; else F.city = '';
+    $('#fProj').innerHTML = '<option value="">本类不做项目</option>';
+    $('#fProj').value = '';
+    $('#fProj').disabled = true;
+    return;
+  }
+  $('#fProj').disabled = false;
   const items = itemsOf(S.tab);
   const ops = Array.from(new Set(items.map(i => i.op))).sort((a,b) => a.localeCompare(b,'zh'));
   const cities = Array.from(new Set(items.map(i => i.city))).sort((a,b) => a.localeCompare(b,'zh'));
@@ -1669,6 +1726,7 @@ function setFocusProj(pk, toggle){
 }
 function renderProjFocusBar(){
   const sec = $('#projFocusSec'); if(!sec) return;
+  sec.style.display = S.tab === 'wuyou' ? 'none' : '';
   const { from, to } = effectiveRange();
   const base = itemsInRange(itemsOf(S.tab), from, to).filter(matchNonProjFilters);
   ['p2','p3','p4'].forEach(pk => {
@@ -1763,8 +1821,60 @@ function renderFocusTable(fpk){
   if(ckAll) ckAll.checked = rows.length > 0 && rows.every(r => SEL.has(r.skey));
 }
 
+/* ---------- 官代无忧续约专享（不做项目，仅对数） ---------- */
+function wuyouStoresAll(){
+  return S.stores.filter(s => s.cat === 'wuyou');
+}
+function filteredWuyouStores(){
+  let list = wuyouStoresAll().slice();
+  if(F.op) list = list.filter(s => s.op === F.op);
+  if(F.city) list = list.filter(s => s.city === F.city);
+  if(F.kw){
+    const k = F.kw.trim().toLowerCase();
+    list = list.filter(s => (s.name + ' ' + s.sid + ' ' + s.op + ' ' + s.city).toLowerCase().includes(k));
+  }
+  return list.sort((a, b) => {
+    const o = a.op.localeCompare(b.op, 'zh');
+    if(o) return o;
+    return a.name.localeCompare(b.name, 'zh');
+  });
+}
+function renderWuyouTable(){
+  renderProjFocusBar();
+  F.focusProj = '';
+  SEL.clear();
+  $('#batchbar').hidden = true;
+  const bn = $('#pfBanner'); if(bn){ bn.hidden = true; bn.innerHTML = ''; }
+  const all = wuyouStoresAll();
+  const list = filteredWuyouStores();
+  $('#slaHead').innerHTML = '<tr>' +
+    '<th style="width:96px">商家ID</th>' +
+    '<th>店名 / 签约商品</th>' +
+    '<th style="width:80px">城市</th>' +
+    '<th style="width:120px">运营</th>' +
+    '<th style="width:118px">合同生效日</th>' +
+    '<th style="width:170px">商品名称（类型）</th></tr>';
+  if(!list.length){
+    $('#slaBody').innerHTML = '';
+    $('#tableEmpty').hidden = false;
+    $('#tableEmpty').innerHTML = all.length ? '当前筛选条件下没有匹配的门店，点「清空筛选」查看全部 ' + all.length + ' 家。' : '当前新签表里没有「官代无忧续约专享」类型的门店。';
+  }else{
+    $('#tableEmpty').hidden = true;
+    $('#slaBody').innerHTML = list.map(s =>
+      '<tr><td class="id">' + esc(s.sid) + '</td>' +
+      '<td class="nm"><span class="nmmain">' + esc(s.name) + '</span></td>' +
+      '<td>' + esc(s.city) + '</td>' +
+      '<td class="opc">' + esc(s.op) + '</td>' +
+      '<td class="mono">' + esc(s.effISO || '—') + '</td>' +
+      '<td><span class="badge reg" style="background:rgba(142,142,147,.14);color:#48484a">' + esc(s.tv) + '</span></td></tr>'
+    ).join('');
+  }
+  $('#filterSummary').textContent = '官代无忧续约专享（不做项目）：共 ' + all.length + ' 家 · 当前筛选后 ' + list.length + ' 家';
+}
+
 function renderTable(){
   renderProjFocusBar();
+  if(S.tab === 'wuyou'){ renderWuyouTable(); return; }
   if(isFocusMode()){ renderFocusTable(F.focusProj); return; }
   const { from, to } = effectiveRange();
   const { rows } = filteredRows(from, to);
@@ -1834,7 +1944,27 @@ function renderStats(){
   const items = itemsOf(S.tab);
   const st = auditStat(items);
   const cats = catCounts();
-  const grand = cats.subsidy + cats.regular + cats.unmapped;
+  const grand = cats.subsidy + cats.regular + (cats.wuyou || 0) + cats.unmapped;
+  if(S.tab === 'wuyou'){
+    const all = wuyouStoresAll();
+    const filt = filteredWuyouStores();
+    const byO = {};
+    all.forEach(s => { byO[s.op] = (byO[s.op] || 0) + 1; });
+    const opsRows = Object.entries(byO).sort((a,b) => b[1]-a[1]).map(([o,n]) =>
+      '<div class="row"><span style="min-width:56px">' + esc(o) + '</span>' +
+      '<span class="minitrack"><i style="width:' + (all.length ? (n/all.length)*100 : 0) + '%;background:#8e8e93"></i></span>' +
+      '<span style="text-align:right;font-variant-numeric:tabular-nums">' + n + ' 家</span></div>'
+    ).join('');
+    $('#statCards').innerHTML =
+      '<div class="stat"><div class="h">本类家数 <span class="scope">官代无忧续约专享</span></div>' +
+        '<div class="v"><span class="n">' + all.length + '</span><span class="u">家门店</span></div>' +
+        '<div class="sub">不做项目、不纳入 SLA 稽核统计</div></div>' +
+      '<div class="stat"><div class="h">按运营拆账 <span class="scope all">用于对数</span></div>' +
+        '<div style="margin-top:8px;max-height:210px;overflow:auto">' + opsRows + '</div></div>' +
+      '<div class="stat"><div class="h">对数方式 <span class="scope">小贴士</span></div>' +
+        '<div class="sub" style="line-height:1.8;margin-top:8px">· 补贴专项 ' + cats.subsidy + ' + 官代常规 ' + cats.regular + ' + 无忧续约 ' + all.length + ' = <b>' + grand + '</b> 家（全部门店数）<br>· 当前筛选后 <b>' + filt.length + '</b> 家<br>· 点上方「导出 Excel」可把筛选后的门店导出核对</div></div>';
+    return;
+  }
   const covery = st.total ? st.audited / st.total : 0;
 
   const projBars = PROJ.map(p => {
@@ -1860,6 +1990,7 @@ function renderStats(){
       '<div class="splitline">' +
         '<span class="seg"><i class="sw" style="background:#5e5ce6"></i>官代常规 <b>' + cats.regular + '</b> 家</span>' +
         '<span class="seg"><i class="sw" style="background:#ff9f0a"></i>补贴专项 <b>' + cats.subsidy + '</b> 家</span>' +
+        ((cats.wuyou || 0) ? '<span class="seg"><i class="sw" style="background:#8e8e93"></i>无忧续约 <b>' + cats.wuyou + '</b> 家</span>' : '') +
         (cats.unmapped ? '<span class="seg" style="color:#ff9500"><i class="sw" style="background:#ff9500"></i>未映射 <b>' + cats.unmapped + '</b> 家</span>' : '') +
       '</div>' +
       '<div class="sub">本页「' + CAT[S.tab] + '」待办门店 <b>' + new Set(items.map(i => i.skey)).size + '</b> 家 · 项目 <b>' + st.total + '</b> 项</div>' +
@@ -1896,10 +2027,11 @@ function renderOps(){
     return '<div class="opitem">' +
       '<div class="opline"><span class="opn" title="' + esc(r.op) + '">' + esc(r.op) + '</span>' +
         '<span class="opv"><b>' + r.total + '</b> 家</span>' +
-        '<span class="opx">官代常规 ' + r.regular + ' · 补贴专项 ' + r.subsidy + (r.unmapped ? ' · 未映射 ' + r.unmapped : '') + '</span></div>' +
+        '<span class="opx">官代常规 ' + r.regular + ' · 补贴专项 ' + r.subsidy + (r.wuyou ? ' · 无忧续约 ' + r.wuyou : '') + (r.unmapped ? ' · 未映射 ' + r.unmapped : '') + '</span></div>' +
       '<span class="optrack" style="width:' + w + '%">' +
         '<i style="width:' + (r.total ? (r.regular / r.total) * 100 : 0) + '%;background:#5e5ce6"></i>' +
         '<i style="width:' + (r.total ? (r.subsidy / r.total) * 100 : 0) + '%;background:#ff9f0a"></i>' +
+        ((r.wuyou || 0) ? '<i style="width:' + ((r.wuyou || 0) / r.total) * 100 + '%;background:#8e8e93" title="官代无忧续约专享"></i>' : '') +
         '<i style="width:' + (r.total ? (r.unmapped / r.total) * 100 : 0) + '%;background:#ff9500"></i>' +
       '</span>' +
       '<div class="optags">' + tags + '</div></div>';
@@ -1968,7 +2100,7 @@ function renderSettings(){
     const cur = S.typeMap[v] || 'unmapped';
     return '<tr><td class="nm" title="' + esc(v) + '">' + esc(v) + '</td><td class="cnt">' + typeCounts[v] + '</td>' +
       '<td><select data-tymap="' + esc(v) + '">' +
-      ['subsidy','regular','ignore'].map(c => '<option value="' + c + '"' + (cur === c ? ' selected' : '') + '>' + CAT[c] + '</option>').join('') +
+      ['subsidy','regular','wuyou','ignore'].map(c => '<option value="' + c + '"' + (cur === c ? ' selected' : '') + '>' + CAT[c] + '</option>').join('') +
       '</select></td></tr>';
   }).join('') || '<tr><td colspan="3" class="note">类型列未指定或该列为空。</td></tr>';
 
@@ -2095,7 +2227,7 @@ function bindEvents(){
 
   $('#tabs').addEventListener('click', e => {
     const b = e.target.closest('.tab'); if(!b) return;
-    S.tab = b.dataset.tab; SEL.clear(); save(); renderAll();
+    S.tab = b.dataset.tab; SEL.clear(); F.focusProj = ''; F.proj = ''; syncPjChecks(); save(); renderAll();
   });
   $('#overview').addEventListener('click', e => {
     const c = e.target.closest('.ovcard'); if(!c) return;
@@ -2216,6 +2348,7 @@ function bindEvents(){
       const counts = {};
       if(S.typeCol >= 0) S.rows.forEach(r => { const v = txt(r[S.typeCol]) || '（空）'; counts[v] = 1; });
       Object.keys(counts).forEach(v => { if(!Object.prototype.hasOwnProperty.call(S.typeMap, v)) S.typeMap[v] = guessCat(v); });
+      normalizeTypeMapWuyou();
       afterDataChange(); renderSettings(); toast('类型列已更新');
     }
     if(t.dataset.tymap){
